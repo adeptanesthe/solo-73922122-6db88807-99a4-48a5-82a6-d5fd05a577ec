@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any, Optional, Union
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, StrictInt, field_validator
 
 
 # ---------- 精确分数 ----------
@@ -86,6 +86,47 @@ class RedemptionIn(BaseModel):
         return int(v)
 
 
+class TransferIn(BaseModel):
+    """份额转让接单：转让单号 + 卖方批号 + 买方新批号 + 转让份额 + 每份成交价。
+
+    - 份额为正整数；成交价为费前每份正整数分（105 = 1.05 元/份）；
+    - 受让份额按成交价记成本，高水位接续卖方转让时水位；
+    - 同转让单号同内容重送取原回执；同号改报 409；
+    - 卖方余量不足或买方新批号已占用 → 409 整笔退回，账面照旧。
+    """
+
+    transfer_id: str = Field(
+        ..., min_length=1, max_length=64, pattern=r"^[A-Za-z0-9_\-.:]+$",
+        description="转让单号（客户端唯一；同号同内容重送取原回执，改报 409）",
+        examples=["DEMO-TR-T1"],
+    )
+    seller_batch_id: str = Field(
+        ..., min_length=1, max_length=64, pattern=r"^[A-Za-z0-9_\-.:]+$",
+        description="卖方批号（转出份额的持有批次）", examples=["DEMO-TR-S"],
+    )
+    buyer_batch_id: str = Field(
+        ..., min_length=1, max_length=64, pattern=r"^[A-Za-z0-9_\-.:]+$",
+        description="买方新批号（必须尚未被占用；受让后按新批赎回）",
+        examples=["DEMO-TR-B"],
+    )
+    shares: StrictInt = Field(
+        ..., ge=1, description="转让份额，正整数（严格整数，拒绝布尔/小数字符串）；超过卖方余量则整笔退回", examples=[40]
+    )
+    price_nav: StrictInt = Field(
+        ..., ge=1,
+        description="每份成交价：费前、每份、正整数分（严格整数；105 = 1.05 元/份）；买方按此记成本",
+        examples=[105],
+    )
+
+    @field_validator("shares", "price_nav")
+    @classmethod
+    def _reject_bool(cls, v: int) -> int:
+        # StrictInt 已拒绝布尔；这里再保留一层显式语义校验。
+        if isinstance(v, bool):
+            raise ValueError("必须是正整数，不能是布尔值")
+        return int(v)
+
+
 # ---------- 回执 ----------
 
 class SubscriptionReceipt(BaseModel):
@@ -159,6 +200,71 @@ class RedemptionReceipt(BaseModel):
     periods_scanned: int = Field(description="出本回执时线性扫描的适用已结期数（O(已结期数)）")
     fee_period_count: int = Field(description="其中实际抬高水位并产生每份费的期数")
     fee_breakdown: list[RedeemFeeBreakdown]
+    message: str
+
+
+class TransferFeeBreakdown(BaseModel):
+    period: str
+    hwm_before: int
+    nav: int
+    diff: int
+    fee_per_share: Frac
+    fee_for_transferred_shares: Frac = Field(
+        description="该期对本次转出份额分摊的卖方持有期费 = 转让份额 × diff/5"
+    )
+
+
+class TransferReceipt(BaseModel):
+    receipt_type: str = "transfer"
+    transfer_id: str
+    seq: int
+    seller_batch_id: str
+    buyer_batch_id: str
+    transferred_shares: int
+    deal_price_nav: int = Field(description="每份成交价（整数分）")
+    unit: str
+    # 卖方
+    seller_sub_nav: int = Field(description="卖方原申购净值（成本基准，整数分）")
+    hwm_at_transfer: int = Field(description="转让时卖方当前高水位；买方新批接续此水位")
+    seller_fee_per_share_during_holding: Frac = Field(
+        description="转出份额在卖方持有期间经历的每份累计业绩费（精确分数）"
+    )
+    seller_accrued_fee: Frac = Field(
+        description="转出份额在卖方持有期间已计的业绩费，仍归卖方"
+    )
+    seller_accrued_fee_text: str
+    seller_accrued_fee_decimal: str
+    seller_accrued_fee_yuan: str
+    seller_gross_transfer_pnl: Frac = Field(
+        description="卖方转让费前损益 = 转让份额 × (成交价 − 卖方申购净值)（分）"
+    )
+    seller_gross_transfer_pnl_text: str
+    seller_net_transfer_pnl: Frac = Field(
+        description="卖方扣费后转让损益 = 费前转让损益 − 卖方持有期已计费（分）"
+    )
+    seller_net_transfer_pnl_text: str
+    seller_net_transfer_pnl_decimal: str
+    seller_net_transfer_pnl_yuan: str
+    seller_remaining_shares: int
+    # 买方
+    buyer_batch_id: str
+    buyer_cost_nav: int = Field(description="买方成本净值 = 成交价（整数分）")
+    buyer_inherited_hwm: int = Field(description="买方接续的原批转让时高水位（整数分）")
+    buyer_initial_shares: int
+    buyer_remaining_shares: int
+    # 守恒
+    fund_total_shares_before: int
+    fund_total_shares_after: int
+    water_aggregate_shares_before: int
+    water_aggregate_shares_after: int
+    water_level_hwm: int
+    water_level_shares_before: int
+    water_level_shares_after: int
+    conservation_ok: bool
+    periods_scanned: int
+    fee_period_count: int
+    fee_breakdown: list[TransferFeeBreakdown]
+    replayed: bool = Field(default=False, description="是否为同号同内容重送（取原回执）")
     message: str
 
 

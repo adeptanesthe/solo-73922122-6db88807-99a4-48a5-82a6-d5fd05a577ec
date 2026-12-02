@@ -83,10 +83,13 @@ def subscribe(conn, batch_id: str | None, shares: int, nav: int) -> dict[str, An
 
     conn.execute(
         """
-        INSERT INTO batches(batch_id, sub_nav, initial_shares, remaining_shares, hwm, sub_seq)
-        VALUES (?, ?, ?, ?, ?, ?)
+        INSERT INTO batches(
+            batch_id, sub_nav, initial_shares, remaining_shares, hwm, sub_seq,
+            cost_nav, hwm_start, source
+        )
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'subscription')
         """,
-        (batch_id, nav, shares, shares, nav, seq),
+        (batch_id, nav, shares, shares, nav, seq, nav, nav),
     )
     # 同水位聚合：初始水位 = 申购净值。
     conn.execute(
@@ -263,19 +266,28 @@ def _replay_batch_fee(
     conn,
     batch: Any,
     before_seq: int = _ALL_SEQ,
-) -> tuple[Fraction, list[dict[str, Any]], int]:
+) -> tuple[Fraction, list[dict[str, Any]], int, int]:
     """按入账顺序线性重放该批经历的结费，求「每份累计费」。
 
     只统计 sub_seq < period.seq < before_seq 的期：
-    - 早于申购入账的期不适用；
-    - 晚于（或等于）本次赎回事件的期不适用——退出份额此后不再计费。
+    - 早于申购/受让入账的期不适用；
+    - 晚于（或等于）本次赎回/转让事件的期不适用——退出份额此后不再计费。
+
+    重放起点水位取 batches.hwm_start：
+    - 普通申购批 hwm_start = sub_nav（申购净值即初始高水位）；
+    - 转让受让批 hwm_start = 转让时接续的卖方高水位（与其成交价成本无关），
+      因此买方只承担转让后新计的费；转让前已计的费由转让回执归属卖方。
 
     返回 (每份累计费 Fraction, 逐期触发明细, 重放后当前水位, 实际扫描期数)。
     复杂度 O(已结期数)。
     """
-    sub_nav = int(batch["sub_nav"])
     sub_seq = int(batch["sub_seq"])
-    hwm = sub_nav
+    row_keys = batch.keys() if hasattr(batch, "keys") else []
+    if "hwm_start" in row_keys and batch["hwm_start"] is not None:
+        start_hwm = int(batch["hwm_start"])
+    else:  # 防御性回退：极旧行无 hwm_start 时以入账净值为起点
+        start_hwm = int(batch["sub_nav"])
+    hwm = start_hwm
     cum_fps = Fraction(0, 1)
     breakdown: list[dict[str, Any]] = []
 
@@ -451,11 +463,348 @@ def redeem(conn, batch_id: str, shares: int, exit_nav: int) -> dict[str, Any]:
 
 
 # --------------------------------------------------------------------------- #
+# 份额转让：同一基金内持有人之间过户，成本与高水位分别接续
+# --------------------------------------------------------------------------- #
+
+
+def _transfer_content_matches(row: Any, *, seller_batch_id: str, buyer_batch_id: str,
+                              shares: int, price_nav: int) -> bool:
+    return (
+        row["seller_batch_id"] == seller_batch_id
+        and row["buyer_batch_id"] == buyer_batch_id
+        and int(row["shares"]) == shares
+        and int(row["price_nav"]) == price_nav
+    )
+
+
+def transfer(
+    conn,
+    transfer_id: str,
+    seller_batch_id: str,
+    buyer_batch_id: str,
+    shares: int,
+    price_nav: int,
+) -> tuple[dict[str, Any], bool]:
+    """录入一笔份额转让。返回 (回执, 是否为重放)。
+
+    语义（与题目逐条对齐）：
+    - 转让单号 + 卖方批号 + 买方新批号 + 转让份额(正整数) + 每份成交价(正整数分)；
+    - 买方新批 ``sub_nav/cost_nav = 成交价``（按成交价记成本，赎回损益以此为基准），
+      但 ``hwm/hwm_start = 卖方转让时的当前高水位``（接续原批高水位轨迹）；
+    - 转出份额在卖方持有期间、转让入账之前已计的业绩费，按线性重放求每份累计费，
+      全额计入转让回执 ``seller_accrued_fee``，仍归卖方；卖方转让损益 =
+      份额×(成交价−卖方原申购净值) − 该笔费；
+    - 买方新批的入账 seq = 转让事件 seq，重放只覆盖其后的结费，故只承担转让后新费；
+    - 转让只在批次间过户：卖方余量减 T、买方新批余量增 T，二者处于同一水位，
+      water_levels 聚合份额与基金总份额前后均不变；
+    - 同转让单号同内容 → 取原回执（replayed=True，路由加响应头）；
+      同号异内容 → 409 transfer_value_conflict，事务回滚；
+    - 卖方余量不足 → 409 insufficient_remaining_shares；
+      买方新批号已占用 → 409 batch_exists；卖方不存在 → 404；
+      所有拒绝均在写事件前抛出（幂等命中除外），账面照旧。
+    """
+    transfer_id = str(transfer_id).strip()
+    seller_batch_id = str(seller_batch_id).strip()
+    buyer_batch_id = str(buyer_batch_id).strip()
+
+    # 1) 转让单号幂等：同号同内容取原回执；同号改报整笔退回。
+    existing = conn.execute(
+        "SELECT receipt_json, seller_batch_id, buyer_batch_id, shares, price_nav "
+        "FROM transfers WHERE transfer_id = ?",
+        (transfer_id,),
+    ).fetchone()
+    if existing is not None:
+        if _transfer_content_matches(
+            existing,
+            seller_batch_id=seller_batch_id,
+            buyer_batch_id=buyer_batch_id,
+            shares=shares,
+            price_nav=price_nav,
+        ):
+            return _load_receipt(existing), True
+        raise LedgerError(
+            409,
+            "transfer_value_conflict",
+            f"转让单号 {transfer_id} 已按另一组内容入账（卖方 {existing['seller_batch_id']}、"
+            f"买方 {existing['buyer_batch_id']}、份额 {int(existing['shares'])}、"
+            f"成交价 {int(existing['price_nav'])} 分）；改报被整笔退回，原账照旧。",
+            {
+                "transfer_id": transfer_id,
+                "existing": {
+                    "seller_batch_id": existing["seller_batch_id"],
+                    "buyer_batch_id": existing["buyer_batch_id"],
+                    "shares": int(existing["shares"]),
+                    "price_nav": int(existing["price_nav"]),
+                },
+                "reported": {
+                    "seller_batch_id": seller_batch_id,
+                    "buyer_batch_id": buyer_batch_id,
+                    "shares": shares,
+                    "price_nav": price_nav,
+                },
+            },
+        )
+
+    # 2) 卖方批次必须存在。
+    seller = conn.execute(
+        "SELECT * FROM batches WHERE batch_id = ?", (seller_batch_id,)
+    ).fetchone()
+    if seller is None:
+        raise LedgerError(
+            404,
+            "batch_not_found",
+            f"卖方批次 {seller_batch_id} 不存在，转让接单被退回",
+            {"batch_id": seller_batch_id, "role": "seller"},
+        )
+
+    # 3) 余量校验（在写事件之前，超量整笔退回）。
+    remaining = int(seller["remaining_shares"])
+    if shares > remaining:
+        raise LedgerError(
+            409,
+            "insufficient_remaining_shares",
+            f"转让 {shares} 份超过卖方批次 {seller_batch_id} 剩余 {remaining} 份，"
+            f"整笔退回，账目不变。",
+            {
+                "transfer_id": transfer_id,
+                "seller_batch_id": seller_batch_id,
+                "requested_shares": shares,
+                "remaining_shares": remaining,
+            },
+        )
+
+    # 4) 买方新批号不得已被占用（申购批/其他受让批/卖方自身）。
+    occupied = conn.execute(
+        "SELECT batch_id, source FROM batches WHERE batch_id = ?", (buyer_batch_id,)
+    ).fetchone()
+    if occupied is not None:
+        raise LedgerError(
+            409,
+            "batch_exists",
+            f"买方新批号 {buyer_batch_id} 已被占用（批次来源 {occupied['source']}），"
+            f"转让 {transfer_id} 整笔退回，账目不变；请改用未占用的新批号。",
+            {
+                "transfer_id": transfer_id,
+                "buyer_batch_id": buyer_batch_id,
+                "occupied_source": occupied["source"],
+            },
+        )
+
+    # 5) 入账事件（seq 即全局入账顺序）。
+    seq = _insert_event(
+        conn,
+        "transfer",
+        transfer_id,
+        {
+            "seller_batch_id": seller_batch_id,
+            "buyer_batch_id": buyer_batch_id,
+            "shares": shares,
+            "price_nav": price_nav,
+        },
+    )
+
+    # 6) 重放卖方自入账到本转让之间的结费，求转出份额在卖方持有期已计的每份费。
+    cum_fps, period_breakdown, hwm_replayed, periods_scanned = _replay_batch_fee(
+        conn, seller, before_seq=seq
+    )
+    current_hwm = int(seller["hwm"])
+    if hwm_replayed != current_hwm:
+        # 防御性对齐：历史不一致时以重放轨迹为准。
+        current_hwm = hwm_replayed
+
+    seller_fee_ps = cum_fps
+    seller_accrued_fee = Fraction(shares, 1) * cum_fps
+    seller_gross_pnl = Fraction(shares * (price_nav - int(seller["sub_nav"])), 1)
+    seller_net_pnl = seller_gross_pnl - seller_accrued_fee
+
+    # 转让前的总份额 / 水位汇总份额（守恒快照）。
+    total_shares_before = int(
+        conn.execute("SELECT COALESCE(SUM(remaining_shares), 0) AS s FROM batches").fetchone()["s"]
+    )
+    water_total_before = int(
+        conn.execute("SELECT COALESCE(SUM(shares), 0) AS s FROM water_levels").fetchone()["s"]
+    )
+    wl = conn.execute(
+        "SELECT shares FROM water_levels WHERE hwm = ?", (current_hwm,)
+    ).fetchone()
+    level_agg_before = int(wl["shares"]) if wl is not None else 0
+
+    # 7) 卖方余量扣减。
+    seller_remaining_after = remaining - shares
+    conn.execute(
+        "UPDATE batches SET remaining_shares = ? WHERE batch_id = ?",
+        (seller_remaining_after, seller_batch_id),
+    )
+
+    # 8) 买方新批：成本 = 成交价；高水位接续卖方转让时水位。
+    conn.execute(
+        """
+        INSERT INTO batches(
+            batch_id, sub_nav, initial_shares, remaining_shares, hwm, sub_seq,
+            cost_nav, hwm_start, source, transfer_id, parent_batch_id
+        )
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'transfer_in', ?, ?)
+        """,
+        (
+            buyer_batch_id,
+            price_nav,          # sub_nav 同时是赎回损益的成本基准
+            shares,
+            shares,
+            current_hwm,        # 当前高水位接续
+            seq,
+            price_nav,          # cost_nav 明确成本口径
+            current_hwm,        # 费用重放起点 = 接续水位
+            transfer_id,
+            seller_batch_id,
+        ),
+    )
+
+    # 9) 水位聚合账过户：卖方水位账户先减 T（转出卖方批次），
+    #    再以同一 hwm 给买方新批加 T。源/目标水位相同，聚合总额不变；
+    #    显式两步 + 非负校验，使过户在水位账上留痕且可核对。
+    new_level_agg = level_agg_before - shares
+    if new_level_agg < 0:
+        raise LedgerError(
+            500,
+            "water_account_inconsistent",
+            "水位聚合份额小于转让份额，账目一致性校验失败，事务回滚",
+            {
+                "transfer_id": transfer_id,
+                "hwm": current_hwm,
+                "level_agg_shares": level_agg_before,
+                "transfer_shares": shares,
+            },
+        )
+    if new_level_agg == 0:
+        conn.execute("DELETE FROM water_levels WHERE hwm = ?", (current_hwm,))
+    else:
+        conn.execute(
+            "UPDATE water_levels SET shares = ? WHERE hwm = ?",
+            (new_level_agg, current_hwm),
+        )
+    conn.execute(
+        """
+        INSERT INTO water_levels(hwm, shares) VALUES (?, ?)
+        ON CONFLICT(hwm) DO UPDATE SET shares = water_levels.shares + excluded.shares
+        """,
+        (current_hwm, shares),
+    )
+
+    total_shares_after = int(
+        conn.execute("SELECT COALESCE(SUM(remaining_shares), 0) AS s FROM batches").fetchone()["s"]
+    )
+    water_total_after = int(
+        conn.execute("SELECT COALESCE(SUM(shares), 0) AS s FROM water_levels").fetchone()["s"]
+    )
+    level_agg_after = int(
+        conn.execute("SELECT shares FROM water_levels WHERE hwm = ?", (current_hwm,)).fetchone()["shares"]
+    )
+
+    breakdown_out: list[dict[str, Any]] = []
+    for item in period_breakdown:
+        fee_for_tranche = Fraction(shares) * Fraction(item["diff"], _FEE_DEN)
+        breakdown_out.append({**item, "fee_for_transferred_shares": frac_obj(fee_for_tranche)})
+
+    receipt: dict[str, Any] = {
+        "receipt_type": "transfer",
+        "transfer_id": transfer_id,
+        "seq": seq,
+        "seller_batch_id": seller_batch_id,
+        "buyer_batch_id": buyer_batch_id,
+        "transferred_shares": shares,
+        "deal_price_nav": price_nav,
+        "unit": "份额为正整数；成交价为费前每份整数分（105 = 1.05 元/份）；费额为精确分数（分）",
+        # 卖方口径
+        "seller_sub_nav": int(seller["sub_nav"]),
+        "hwm_at_transfer": current_hwm,
+        "seller_fee_per_share_during_holding": frac_obj(seller_fee_ps),
+        "seller_accrued_fee": frac_obj(seller_accrued_fee),
+        "seller_accrued_fee_text": frac_text(seller_accrued_fee),
+        "seller_accrued_fee_decimal": frac_decimal(seller_accrued_fee),
+        "seller_accrued_fee_yuan": fen_to_yuan_text(seller_accrued_fee),
+        "seller_gross_transfer_pnl": frac_obj(seller_gross_pnl),
+        "seller_gross_transfer_pnl_text": frac_text(seller_gross_pnl),
+        "seller_net_transfer_pnl": frac_obj(seller_net_pnl),
+        "seller_net_transfer_pnl_text": frac_text(seller_net_pnl),
+        "seller_net_transfer_pnl_decimal": frac_decimal(seller_net_pnl),
+        "seller_net_transfer_pnl_yuan": fen_to_yuan_text(seller_net_pnl),
+        "seller_remaining_shares": seller_remaining_after,
+        # 买方口径
+        "buyer_batch_id": buyer_batch_id,
+        "buyer_cost_nav": price_nav,
+        "buyer_inherited_hwm": current_hwm,
+        "buyer_initial_shares": shares,
+        "buyer_remaining_shares": shares,
+        # 守恒
+        "fund_total_shares_before": total_shares_before,
+        "fund_total_shares_after": total_shares_after,
+        "water_aggregate_shares_before": water_total_before,
+        "water_aggregate_shares_after": water_total_after,
+        "water_level_hwm": current_hwm,
+        "water_level_shares_before": level_agg_before,
+        "water_level_shares_after": level_agg_after,
+        "conservation_ok": (
+            total_shares_before == total_shares_after == water_total_before == water_total_after
+            and level_agg_before == level_agg_after
+        ),
+        "periods_scanned": periods_scanned,
+        "fee_period_count": len(period_breakdown),
+        "fee_breakdown": breakdown_out,
+        "replayed": False,
+        "message": (
+            f"转让单 {transfer_id} 按入账序号 {seq} 过户 {shares} 份："
+            f"卖方 {seller_batch_id} 持有期已计业绩费 {frac_text(seller_accrued_fee)} 仍归卖方，"
+            f"卖方费前转让损益 {frac_text(seller_gross_pnl)}、扣费后 {frac_text(seller_net_pnl)}，"
+            f"余量 {seller_remaining_after}；买方新批 {buyer_batch_id} 按成交价 {price_nav} 分记成本、"
+            f"接续高水位 {current_hwm}，仅承担转让后新计的费；"
+            f"总份额与水位汇总份额转让前后均为 {total_shares_after}。"
+        ),
+    }
+
+    conn.execute(
+        """
+        INSERT INTO transfers(
+            transfer_id, seq, seller_batch_id, buyer_batch_id, shares, price_nav,
+            seller_sub_nav, inherited_hwm,
+            seller_fee_ps_num, seller_fee_ps_den,
+            seller_fee_num, seller_fee_den,
+            seller_gross_num, seller_gross_den,
+            seller_net_num, seller_net_den,
+            seller_remaining, periods_scanned, fee_period_count, receipt_json
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """,
+        (
+            transfer_id,
+            seq,
+            seller_batch_id,
+            buyer_batch_id,
+            shares,
+            price_nav,
+            int(seller["sub_nav"]),
+            current_hwm,
+            seller_fee_ps.numerator,
+            seller_fee_ps.denominator,
+            seller_accrued_fee.numerator,
+            seller_accrued_fee.denominator,
+            seller_gross_pnl.numerator,
+            seller_gross_pnl.denominator,
+            seller_net_pnl.numerator,
+            seller_net_pnl.denominator,
+            seller_remaining_after,
+            periods_scanned,
+            len(period_breakdown),
+            json.dumps(receipt, ensure_ascii=False),
+        ),
+    )
+    return receipt, False
+
+
+# --------------------------------------------------------------------------- #
 # 查询与对比汇总
 # --------------------------------------------------------------------------- #
 
 def list_batches(conn) -> list[dict[str, Any]]:
-    rows = conn.execute("SELECT * FROM batches ORDER BY sub_seq ASC").fetchall()
+    rows = conn.execute("SELECT * FROM batches ORDER BY sub_seq ASC, batch_id ASC").fetchall()
     out: list[dict[str, Any]] = []
     for r in rows:
         b = dict(r)
@@ -468,23 +817,54 @@ def list_batches(conn) -> list[dict[str, Any]]:
         ).fetchall():
             fee_sum += Fraction(int(rr["cum_fee_num"]), int(rr["cum_fee_den"]))
         net_sum = Fraction(0, 1)
+        redeem_shares = 0
         for rr in conn.execute(
-            "SELECT net_pnl_num, net_pnl_den FROM redemptions WHERE batch_id=?", (b["batch_id"],)
+            "SELECT net_pnl_num, net_pnl_den, shares FROM redemptions WHERE batch_id=?",
+            (b["batch_id"],),
         ).fetchall():
             net_sum += Fraction(int(rr["net_pnl_num"]), int(rr["net_pnl_den"]))
+            redeem_shares += int(rr["shares"])
+
+        # 作为卖方转出的份额与归属卖方的转让已计费/转让损益。
+        transferred_out_shares = 0
+        transfer_fee_sum = Fraction(0, 1)
+        transfer_net_sum = Fraction(0, 1)
+        for tr in conn.execute(
+            """
+            SELECT shares, seller_fee_num, seller_fee_den,
+                   seller_net_num, seller_net_den
+            FROM transfers WHERE seller_batch_id = ?
+            """,
+            (b["batch_id"],),
+        ).fetchall():
+            transferred_out_shares += int(tr["shares"])
+            transfer_fee_sum += Fraction(int(tr["seller_fee_num"]), int(tr["seller_fee_den"]))
+            transfer_net_sum += Fraction(int(tr["seller_net_num"]), int(tr["seller_net_den"]))
+
+        cost_nav = int(b["cost_nav"]) if b.get("cost_nav") is not None else int(b["sub_nav"])
+        hwm_start = int(b["hwm_start"]) if b.get("hwm_start") is not None else int(b["sub_nav"])
         out.append(
             {
                 "batch_id": b["batch_id"],
                 "sub_seq": b["sub_seq"],
+                "source": b.get("source") or "subscription",
                 "sub_nav": b["sub_nav"],
+                "cost_nav": cost_nav,
+                "hwm_start": hwm_start,
                 "initial_shares": b["initial_shares"],
                 "remaining_shares": b["remaining_shares"],
-                "redeemed_shares": b["initial_shares"] - b["remaining_shares"],
+                "redeemed_shares": redeem_shares,
+                "transferred_out_shares": transferred_out_shares,
+                "exited_shares": redeem_shares + transferred_out_shares,
                 "hwm": hwm_now,
                 "cumulative_fee_per_share": frac_obj(cum_fps),
                 "redeemed_fee_total": frac_obj(fee_sum),
                 "realized_net_pnl": frac_obj(net_sum),
-                "created_at": b["created_at"],
+                "transfer_fee_total": frac_obj(transfer_fee_sum),
+                "transfer_net_pnl_total": frac_obj(transfer_net_sum),
+                "transfer_id": b.get("transfer_id"),
+                "parent_batch_id": b.get("parent_batch_id"),
+                "created_at": b.get("created_at"),
             }
         )
     return out
@@ -497,6 +877,11 @@ def list_periods(conn) -> list[dict[str, Any]]:
 
 def list_redemptions(conn) -> list[dict[str, Any]]:
     rows = conn.execute("SELECT receipt_json FROM redemptions ORDER BY seq ASC").fetchall()
+    return [_load_receipt(r) for r in rows]
+
+
+def list_transfers(conn) -> list[dict[str, Any]]:
+    rows = conn.execute("SELECT receipt_json FROM transfers ORDER BY seq ASC").fetchall()
     return [_load_receipt(r) for r in rows]
 
 
@@ -518,17 +903,43 @@ def list_events(conn, limit: int = 200) -> list[dict[str, Any]]:
 
 
 def summary(conn) -> dict[str, Any]:
-    """扣费前后损益对比 + 费账勾稽（精确分数，差额应为 0）。"""
+    """扣费前后损益对比 + 费账勾稽（精确分数，差额应为 0）+ 份额守恒。
+
+    费账恒等式（转让加入后为三个归属桶）：
+
+        各期结费总额 = 已赎回份额承担费（redemptions.cum_fee）
+                     + 已转出份额在卖方持有期承担费（transfers.seller_fee）
+                     + 在持批次剩余份额 × 当前每份累计费
+
+    份额守恒：基金总份额 = Σ batches.remaining_shares = Σ water_levels.shares，
+    转让只在批次间过户、不改变两端合计；申购新增份额 − 赎回份额 = 在持总份额。
+    """
     batches = list_batches(conn)
     period_rows = conn.execute("SELECT * FROM periods ORDER BY seq ASC").fetchall()
     redemption_rows = conn.execute("SELECT * FROM redemptions ORDER BY seq ASC").fetchall()
+    transfer_rows = conn.execute("SELECT * FROM transfers ORDER BY seq ASC").fetchall()
     water_rows = conn.execute("SELECT hwm, shares FROM water_levels ORDER BY hwm").fetchall()
 
-    total_subscribed_shares = sum(b["initial_shares"] for b in batches)
+    # 份额口径：申购批的 initial_shares 才是基金新增份额；受让批的 initial 是过户来的存量。
+    total_subscribed_shares = sum(
+        b["initial_shares"] for b in batches if b.get("source") == "subscription"
+    )
+    total_transfer_in_shares = sum(
+        b["initial_shares"] for b in batches if b.get("source") == "transfer_in"
+    )
     total_subscription_cost = Fraction(
-        sum(b["initial_shares"] * b["sub_nav"] for b in batches), 1
+        sum(
+            b["initial_shares"] * b["sub_nav"]
+            for b in batches
+            if b.get("source") == "subscription"
+        ),
+        1,
     )
     total_redeemed_shares = sum(int(r["shares"]) for r in redemption_rows)
+    total_transferred_shares = sum(int(t["shares"]) for t in transfer_rows)
+    total_transfer_consideration = Fraction(
+        sum(int(t["shares"]) * int(t["price_nav"]) for t in transfer_rows), 1
+    )
     total_exit_proceeds = Fraction(
         sum(int(r["shares"]) * int(r["exit_nav"]) for r in redemption_rows), 1
     )
@@ -543,12 +954,27 @@ def summary(conn) -> dict[str, Any]:
     )
     net_realized = gross_realized - fees_on_redeemed
 
+    # 转让回执中归属卖方的已计业绩费（转出份额在卖方持有期间产生）。
+    fees_on_transferred = sum(
+        (Fraction(int(t["seller_fee_num"]), int(t["seller_fee_den"])) for t in transfer_rows),
+        Fraction(0, 1),
+    )
+    transfer_gross = sum(
+        (Fraction(int(t["seller_gross_num"]), int(t["seller_gross_den"])) for t in transfer_rows),
+        Fraction(0, 1),
+    )
+    transfer_net = sum(
+        (Fraction(int(t["seller_net_num"]), int(t["seller_net_den"])) for t in transfer_rows),
+        Fraction(0, 1),
+    )
+
     fees_charged_total = sum(
         (Fraction(int(p["total_fee_num"]), int(p["total_fee_den"])) for p in period_rows),
         Fraction(0, 1),
     )
 
     remaining_shares_total = sum(b["remaining_shares"] for b in batches)
+    water_shares_total = sum(int(w["shares"]) for w in water_rows)
     fees_on_remaining = Fraction(0, 1)
     for b in batches:
         if b["remaining_shares"] > 0:
@@ -557,11 +983,18 @@ def summary(conn) -> dict[str, Any]:
             cum_fps, _, _, _ = _replay_batch_fee(conn, row, before_seq=_ALL_SEQ)
             fees_on_remaining += Fraction(b["remaining_shares"], 1) * cum_fps
 
-    reconciliation_diff = fees_charged_total - (fees_on_redeemed + fees_on_remaining)
+    reconciliation_diff = fees_charged_total - (
+        fees_on_redeemed + fees_on_transferred + fees_on_remaining
+    )
+    share_conservation_ok = (
+        remaining_shares_total == water_shares_total
+        and total_subscribed_shares - total_redeemed_shares == remaining_shares_total
+    )
 
     latest_nav = int(period_rows[-1]["nav"]) if period_rows else None
     mtm_gross = Fraction(0, 1)
     if latest_nav is not None:
+        # 每批以自身成本基准（申购净值 / 受让成交价）计盯市损益。
         for b in batches:
             mtm_gross += Fraction(b["remaining_shares"] * (latest_nav - b["sub_nav"]), 1)
     mtm_net = mtm_gross - fees_on_remaining
@@ -570,16 +1003,24 @@ def summary(conn) -> dict[str, Any]:
         "unit": "金额单位：分（精确分数）；净值单位：费前每份整数分",
         "counts": {
             "batches": len(batches),
+            "subscription_batches": sum(1 for b in batches if b.get("source") == "subscription"),
+            "transfer_in_batches": sum(1 for b in batches if b.get("source") == "transfer_in"),
             "settled_periods": len(period_rows),
             "redemptions": len(redemption_rows),
+            "transfers": len(transfer_rows),
             "water_level_accounts": len(water_rows),
         },
         "shares": {
-            "total_subscribed": total_subscribed_shares,
+            "subscribed_new_shares": total_subscribed_shares,
+            "transfer_in_shares": total_transfer_in_shares,
             "total_redeemed": total_redeemed_shares,
-            "remaining": remaining_shares_total,
+            "total_transferred": total_transferred_shares,
+            "fund_outstanding": remaining_shares_total,
+            "water_aggregate": water_shares_total,
+            "conservation_ok": share_conservation_ok,
         },
         "subscription_cost": _frac_fields(total_subscription_cost),
+        "transfer_consideration": _frac_fields(total_transfer_consideration),
         "exit_proceeds": _frac_fields(total_exit_proceeds),
         "realized_comparison": {
             "gross_pnl_before_fee": _frac_fields(gross_realized),
@@ -587,12 +1028,24 @@ def summary(conn) -> dict[str, Any]:
             "net_pnl_after_fee": _frac_fields(net_realized),
             "fee_drag_vs_gross": _frac_fields(fees_on_redeemed),
         },
+        "transfer_comparison": {
+            "gross_transfer_pnl": _frac_fields(transfer_gross),
+            "fees_on_transferred_shares_attributed_to_seller": _frac_fields(fees_on_transferred),
+            "net_transfer_pnl_after_fee": _frac_fields(transfer_net),
+        },
         "fee_ledger": {
             "settlement_fees_charged_total": _frac_fields(fees_charged_total),
             "fees_attributed_to_redeemed": _frac_fields(fees_on_redeemed),
+            "fees_attributed_to_transferred": _frac_fields(fees_on_transferred),
             "fees_accrued_on_remaining": _frac_fields(fees_on_remaining),
             "reconciliation_diff": _frac_fields(reconciliation_diff),
             "reconciled": reconciliation_diff == 0,
+        },
+        "share_conservation": {
+            "fund_total_shares": remaining_shares_total,
+            "water_aggregate_shares": water_shares_total,
+            "subscribed_minus_redeemed": total_subscribed_shares - total_redeemed_shares,
+            "equal": share_conservation_ok,
         },
         "mark_to_latest_period": {
             "latest_period_nav": latest_nav,

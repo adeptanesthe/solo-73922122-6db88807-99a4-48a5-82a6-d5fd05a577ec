@@ -87,7 +87,105 @@ POST /api/redemptions   { "batch_id": "DEMO-B1", "shares": 60, "exit_nav": 125 }
 线性重放两期（每份费 2 + 2 = 4）：`cumulative_fee=240`，`gross_pnl=1500`，
 `net_pnl=1260`，`remaining_shares=0`。
 
-## 7. 精确分数与同水位聚合（可选延伸）
+## 7. 份额转让：低于高水位转让后继续结费与赎回（本次新增）
+
+`POST /api/transfers` 填写 **转让单号、卖方批号、买方新批号、转让份额（正整数）、
+每份成交价（正整数分）**。核心规则：
+
+- 受让份额**按成交价记成本**（买方以后赎回的费前损益对成交价计算）；
+- 买方新批**接续卖方在转让时的高水位**（费用轨迹不断档）；
+- 转出份额在卖方持有期间**已计的业绩费仍归卖方**，回执列出这笔费与卖方扣费后转让损益；
+- 买方按新批赎回时**只承担转让之后新计的费**；
+- 转让前后基金总份额与水位汇总份额相等（同水位过户，聚合账净变动为 0）；
+- 同转让单号同内容重送取原回执（`X-Idempotent-Replay: true`），同号改报 `409`；
+  卖方余量不足或买方新批号已占用均 `409` 整笔退回、账面照旧。
+
+### 7.1 准备：低位申购 + 一期结费（把卖方水位抬到 110）
+
+```json
+POST /api/subscriptions  { "batch_id": "DEMO-TR-S", "shares": 100, "nav": 100 }
+POST /api/settlements    { "period": "DEMO-TR-P1", "nav": 110 }
+```
+
+P1 总费 `200/1` 分（100×(110−100)×20%），卖方批 `DEMO-TR-S` 高水位 = 110。
+
+### 7.2 低于高水位转让 40 份，成交价 105 分（1.05 元 < 高水位 1.10 元）
+
+```json
+POST /api/transfers
+{
+  "transfer_id": "DEMO-TR-T1",
+  "seller_batch_id": "DEMO-TR-S",
+  "buyer_batch_id": "DEMO-TR-B",
+  "shares": 40,
+  "price_nav": 105
+}
+```
+
+回执关键值（与 `DEMO_OUTPUT.txt` 中 `TAG=FINAL` 实测一致）：
+
+| 字段 | 值 | 含义 |
+|---|---|---|
+| `seller_accrued_fee` | `80/1` 分 | 40 份 × P1 每份费 2（卖方持有期已计，**仍归卖方**） |
+| `seller_gross_transfer_pnl` | `200/1` 分 | 40 × (105−100) 卖方费前转让损益 |
+| `seller_net_transfer_pnl` | `120/1` 分 | 200 − 80 卖方**扣费后转让损益** |
+| `seller_remaining_shares` | 60 | 卖方余量 |
+| `buyer_cost_nav` | 105 | 买方按成交价记成本 |
+| `buyer_inherited_hwm` | 110 | 买方接续原批转让时高水位（不是成交价 105） |
+| `conservation_ok` | `true` | 总份额/水位汇总转让前后相等（本单口径均为 100；与同库其他批次合并看全局值） |
+| `fee_breakdown[0]` | `fee_for_transferred_shares=80/1` | 逐期归费明细（TR-P1） |
+
+### 7.3 幂等与三类退回（都不改账）
+
+- 同内容重送同一 `transfer_id` → 返回**逐字相同原回执**，响应头 `X-Idempotent-Replay: true`；
+- 同单号把 `shares` 改成 41（或改 `price_nav`）→ **409 `transfer_value_conflict`**；
+- `shares: 99999`（卖方仅余 60）→ **409 `insufficient_remaining_shares`**，
+  `details.remaining_shares=60`；
+- `buyer_batch_id` 复用已存在的 `DEMO-TR-B` → **409 `batch_exists`**；
+- 未知卖方批号 → **404 `batch_not_found`**；`shares=0` 或 `price_nav=0` → **422**
+  （数值字段为 `StrictInt`，布尔/小数字符串同样 422）。
+
+### 7.4 转让后继续结费
+
+```json
+POST /api/settlements   { "period": "DEMO-TR-P2", "nav": 120 }
+```
+
+水位 110 聚合份额 = 卖方剩余 60 + 买方新批 40 = **100**（转让不改变该水位聚合），
+差额 10、每份费 2 → 本期总费 **200 分**；两批水位同步抬到 120。
+
+### 7.5 买方按新批赎回（只承担转让后新计的费）
+
+```json
+POST /api/redemptions   { "batch_id": "DEMO-TR-B", "shares": 40, "exit_nav": 125 }
+```
+
+- `periods_scanned=1`：只重放转让之后的 `DEMO-TR-P2`，**不含转让前的 P1**；
+- `cumulative_fee = 40 × 2 = 80/1` 分（转让前那 80 分已由转让回执归卖方）；
+- `gross_pnl = 40 × (125−105) = 800/1`（成本用成交价 105）；
+- `net_pnl = 720/1`。
+
+卖方随后可赎回剩余 60 份 `DEMO-TR-S` @125：重放 P1+P2，累计费 `240`、
+费前 `1500`、扣费损益 `1260`（见 `scripts/demo.sh` 第 12.10 步与 `DEMO_OUTPUT.txt`）。
+
+### 7.6 汇总三桶勾稽
+
+`GET /api/summary` 的 `fee_ledger` 用精确分数核对：
+
+```
+各期结费总额 = fees_attributed_to_redeemed（已赎回份额承担）
+            + fees_attributed_to_transferred（已转出份额在卖方持有期承担，归卖方）
+            + fees_accrued_on_remaining（在持批次剩余份额 × 当前每份累计费）
+```
+
+转让动线闭环后 `reconciled=true`、`reconciliation_diff=0`；
+`share_conservation.equal=true`（`fund_total_shares == water_aggregate_shares`）。
+转让回执列表见 `GET /api/transfers`，事件流中 `kind="transfer"` 即转让入账序号。
+
+> 命令行等价动线（含上述全部步骤与退回演示）：`BASE=http://127.0.0.1:8000 TAG=FINAL bash scripts/demo.sh`，
+> 完整实测输出存档于 [`DEMO_OUTPUT.txt`](DEMO_OUTPUT.txt)（其中转让段为 `FINAL-TR-*`）。
+
+## 8. 精确分数与同水位聚合（可选延伸）
 
 ```json
 POST /api/subscriptions { "batch_id": "F-G1", "shares": 3, "nav": 100 }
@@ -99,14 +197,18 @@ POST /api/settlements   { "period": "F-P1", "nav": 101 }
 每份费 `1/5` 分、本期总费 `2/1` 分；赎回 F-G1 的 3 份时累计费为精确的 `3/5` 分，
 扣费损益 `12/5` 分。
 
-## 8. 扣费前后对比与勾稽
+## 9. 扣费前后对比与勾稽
 
 `GET /api/summary`：
 
-- `realized_comparison`：费前损益 / 已赎回份额累计费 / 扣费后损益；
-- `fee_ledger`：结费计费总额 = 已赎回归属费 + 剩余份额应计费，
-  `reconciled=true`、`reconciliation_diff=0/1`；
-- `water_levels`：当前各水位聚合份额。
+- `realized_comparison`：费前损益 / 已赎回份额累计费 / 扣费后损益（含买方按成交价成本赎回的损益）；
+- `transfer_comparison`：全部转让单的卖方费前转让损益 / 归卖方的转出份额已计费 / 卖方扣费后转让损益；
+- `fee_ledger`：结费计费总额 = 已赎回归属费 + **已转出归卖方费** + 剩余份额应计费，
+  `reconciled=true`、`reconciliation_diff=0/1`（精确分数）；
+- `share_conservation` / `shares`：申购新增 − 赎回 = 在持总份额 = 水位汇总份额；
+  `total_transferred` 为累计过户份额（不改变总份额）；
+- `water_levels`：当前各水位聚合份额（转让在同一水位内过户，聚合值不变）。
 
-> 命令行等价动线见 `scripts/demo.sh`（带时间戳 ID，可反复运行），
-> 一次完整实测输出存档在 `DEMO_OUTPUT.txt`。
+> 命令行等价动线见 `scripts/demo.sh`（带时间戳/`TAG` ID，可反复运行，已含转让段），
+> 一次完整实测输出存档在 `DEMO_OUTPUT.txt`（9 条 pytest 与 1177 项自测的结果见
+> `SELFTEST_OUTPUT.txt` 与 README §5）。

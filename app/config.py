@@ -22,5 +22,5 @@ DB_PATH: str = os.environ.get("LEDGER_DB", str(PROJECT_ROOT / "data" / "ledger.d
 PERFORMANCE_FEE_RATE_NUM = 1
 PERFORMANCE_FEE_RATE_DEN = 5
 
-API_TITLE = "分批申赎回测台账（高水位 20% 业绩费）"
-API_VERSION = "1.0.0"
+API_TITLE = "分批申赎 · 份额转让 · 高水位 20% 业绩费回测台账"
+API_VERSION = "1.1.0"

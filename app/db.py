@@ -14,6 +14,11 @@
 5. period_levels 保存每次结费在每个被跨越水位上的每份费（精确分数）与总额，
    供赎回回执按已结期数线性重放计算退出份额累计费。
 6. redemptions 保存每笔赎回回执与精确费/损益，供对账与汇总。
+7. transfers 保存每笔份额转让回执（转让单号幂等）；受让批次以成交价记成本
+   （batches.sub_nav = 成交价），但费用重放起点 hwm_start 接续卖方转让时高水位。
+8. init_db 对旧版 SQLite 账做在线迁移：扩展 events.kind CHECK（表重建）、
+   给 batches 补 cost_nav/hwm_start/source/transfer_id/parent_batch_id 列并回填，
+   旧账数据全部保留、可继续记账。
 """
 
 from __future__ import annotations
@@ -34,7 +39,7 @@ PRAGMA journal_mode=WAL;
 
 CREATE TABLE IF NOT EXISTS events (
     seq          INTEGER PRIMARY KEY AUTOINCREMENT,
-    kind         TEXT NOT NULL CHECK (kind IN ('subscribe', 'settle', 'redeem')),
+    kind         TEXT NOT NULL CHECK (kind IN ('subscribe', 'settle', 'redeem', 'transfer')),
     ref          TEXT NOT NULL,
     payload_json TEXT NOT NULL,
     created_at   TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
@@ -47,6 +52,15 @@ CREATE TABLE IF NOT EXISTS batches (
     remaining_shares INTEGER NOT NULL CHECK (remaining_shares >= 0),
     hwm              INTEGER NOT NULL CHECK (hwm > 0),
     sub_seq          INTEGER NOT NULL REFERENCES events(seq),
+    -- 成本基准净值（损益口径）：申购批 = 申购净值；受让批 = 每份成交价。
+    cost_nav         INTEGER,
+    -- 费用重放的起始高水位：申购批 = 申购净值；受让批 = 转让时接续的卖方高水位。
+    hwm_start        INTEGER,
+    -- 批次来源：subscription=申购入账；transfer_in=转让受让新批。
+    source           TEXT NOT NULL DEFAULT 'subscription' CHECK (source IN ('subscription', 'transfer_in')),
+    -- 受让批的转让单号与卖方批号（溯源；申购批为 NULL）。
+    transfer_id     TEXT,
+    parent_batch_id TEXT,
     created_at       TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
 );
 
@@ -107,7 +121,103 @@ CREATE INDEX IF NOT EXISTS idx_period_levels_seq ON period_levels(seq);
 CREATE INDEX IF NOT EXISTS idx_redemptions_batch ON redemptions(batch_id);
 CREATE INDEX IF NOT EXISTS idx_redemptions_seq ON redemptions(seq);
 CREATE INDEX IF NOT EXISTS idx_batches_hwm ON batches(hwm);
+
+-- 份额转让单：转让单号主键（同号同内容重放取原回执，同号异内容 409）。
+-- 卖方已计业绩费（转让前持有期间）与卖方扣费后转让损益均留精确分数。
+CREATE TABLE IF NOT EXISTS transfers (
+    transfer_id        TEXT PRIMARY KEY,
+    seq                INTEGER NOT NULL UNIQUE REFERENCES events(seq),
+    seller_batch_id    TEXT NOT NULL REFERENCES batches(batch_id),
+    buyer_batch_id     TEXT NOT NULL UNIQUE REFERENCES batches(batch_id),
+    shares             INTEGER NOT NULL CHECK (shares > 0),
+    price_nav          INTEGER NOT NULL CHECK (price_nav > 0),
+    seller_sub_nav     INTEGER NOT NULL,
+    inherited_hwm      INTEGER NOT NULL CHECK (inherited_hwm > 0),
+    seller_fee_ps_num  INTEGER NOT NULL,
+    seller_fee_ps_den  INTEGER NOT NULL CHECK (seller_fee_ps_den > 0),
+    seller_fee_num     INTEGER NOT NULL,
+    seller_fee_den     INTEGER NOT NULL CHECK (seller_fee_den > 0),
+    seller_gross_num   INTEGER NOT NULL,
+    seller_gross_den   INTEGER NOT NULL CHECK (seller_gross_den > 0),
+    seller_net_num     INTEGER NOT NULL,
+    seller_net_den     INTEGER NOT NULL CHECK (seller_net_den > 0),
+    seller_remaining   INTEGER NOT NULL CHECK (seller_remaining >= 0),
+    periods_scanned    INTEGER NOT NULL,
+    fee_period_count   INTEGER NOT NULL,
+    receipt_json       TEXT NOT NULL,
+    created_at         TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+);
+
+CREATE INDEX IF NOT EXISTS idx_transfers_seller ON transfers(seller_batch_id);
+CREATE INDEX IF NOT EXISTS idx_transfers_buyer ON transfers(buyer_batch_id);
+CREATE INDEX IF NOT EXISTS idx_transfers_seq ON transfers(seq);
 """
+
+
+def _migrate_schema(conn: sqlite3.Connection) -> None:
+    """把旧版账本（无转让功能）在线升级到当前 schema，数据原样保留。
+
+    - batches 补 cost_nav/hwm_start/source/transfer_id/parent_batch_id 列并回填；
+    - events.kind 的 CHECK 约束旧版只允许三种事件，SQLite 不能直接改 CHECK，
+      按官方表重建流程重建 events 并复制全部事件（seq 与 sqlite_sequence 保持连续）。
+    """
+    batch_cols = {r["name"] for r in conn.execute("PRAGMA table_info(batches)").fetchall()}
+    if "cost_nav" not in batch_cols:
+        conn.execute("ALTER TABLE batches ADD COLUMN cost_nav INTEGER")
+        conn.execute("UPDATE batches SET cost_nav = sub_nav WHERE cost_nav IS NULL")
+    if "hwm_start" not in batch_cols:
+        conn.execute("ALTER TABLE batches ADD COLUMN hwm_start INTEGER")
+        conn.execute("UPDATE batches SET hwm_start = sub_nav WHERE hwm_start IS NULL")
+    if "source" not in batch_cols:
+        conn.execute(
+            "ALTER TABLE batches ADD COLUMN source TEXT NOT NULL DEFAULT 'subscription'"
+        )
+    if "transfer_id" not in batch_cols:
+        conn.execute("ALTER TABLE batches ADD COLUMN transfer_id TEXT")
+    if "parent_batch_id" not in batch_cols:
+        conn.execute("ALTER TABLE batches ADD COLUMN parent_batch_id TEXT")
+
+    ev_row = conn.execute(
+        "SELECT sql FROM sqlite_master WHERE type='table' AND name='events'"
+    ).fetchone()
+    ev_sql = ev_row["sql"] if ev_row is not None else ""
+    if "transfer" not in (ev_sql or ""):
+        # 表重建期间关闭外键强制（PRAGMA foreign_keys 不能在事务内切换）。
+        conn.execute("PRAGMA foreign_keys=OFF")
+        try:
+            conn.execute("BEGIN")
+            conn.execute(
+                """
+                CREATE TABLE events_new (
+                    seq          INTEGER PRIMARY KEY AUTOINCREMENT,
+                    kind         TEXT NOT NULL CHECK (kind IN ('subscribe', 'settle', 'redeem', 'transfer')),
+                    ref          TEXT NOT NULL,
+                    payload_json TEXT NOT NULL,
+                    created_at   TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+                )
+                """
+            )
+            conn.execute(
+                """
+                INSERT INTO events_new(seq, kind, ref, payload_json, created_at)
+                SELECT seq, kind, ref, payload_json, created_at FROM events
+                """
+            )
+            conn.execute("DROP TABLE events")
+            conn.execute("ALTER TABLE events_new RENAME TO events")
+            conn.execute(
+                "UPDATE sqlite_sequence SET seq = (SELECT MAX(seq) FROM events) "
+                "WHERE name = 'events'"
+            )
+            conn.execute("COMMIT")
+        except Exception:
+            try:
+                conn.execute("ROLLBACK")
+            except sqlite3.Error:
+                pass
+            raise
+        finally:
+            conn.execute("PRAGMA foreign_keys=ON")
 
 
 def connect() -> sqlite3.Connection:
@@ -124,10 +234,11 @@ def connect() -> sqlite3.Connection:
 
 
 def init_db() -> None:
-    """建表（幂等）。"""
+    """建表（幂等）并把旧版账本迁移到当前 schema。"""
     conn = connect()
     try:
         conn.executescript(SCHEMA)
+        _migrate_schema(conn)
     finally:
         conn.close()
 

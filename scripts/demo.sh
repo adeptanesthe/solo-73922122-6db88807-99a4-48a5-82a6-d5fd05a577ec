@@ -97,11 +97,78 @@ post_json "/api/subscriptions" "{\"batch_id\":\"${B2}-FRAC\",\"shares\":3,\"nav\
 post_json "/api/settlements" "{\"period\":\"${P3}\",\"nav\":101}"
 post_json "/api/redemptions" "{\"batch_id\":\"${B2}-FRAC\",\"shares\":3,\"exit_nav\":101}"
 
-# 11) 账目与扣费前后对比
+# ======================================================================
+# 12) 份额转让演示：低于高水位转让 → 归费归卖方 → 继续结费 → 买方赎回
+#     （与 DEMO.md「动线 B」、/docs 中 TransferIn 示例一致）
+# ======================================================================
+TS="${TAG}-TR"
+TSELL="${TS}-S"   # 卖方批号，如 DEMO-FINAL-TR-S
+TBUY="${TS}-B"    # 买方新批号，如 DEMO-FINAL-TR-B
+TID="${TS}-T1"    # 转让单号，如 DEMO-FINAL-TR-T1
+TP1="${TS}-P1"
+TP2="${TS}-P2"
+
+# 12.1 卖方低位申购 100 份 @100 分，初始高水位 = 100
+post_json "/api/subscriptions" "{\"batch_id\":\"${TSELL}\",\"shares\":100,\"nav\":100}"
+
+# 12.2 结费 TP1 nav=110：水位 100 聚合 100 份，差额 10，每份费 2，本期总费 200；
+#      卖方批次高水位抬到 110。
+post_json "/api/settlements" "{\"period\":\"${TP1}\",\"nav\":110}"
+
+# 12.3 转让 40 份，每份成交价 105 分（1.05 元）——低于当前高水位 110（1.10 元）。
+#      回执关键值：
+#      - 卖方持有期已计业绩费 = 40 × 2 = 80 分，仍归卖方（seller_accrued_fee）；
+#      - 卖方费前转让损益 = 40 × (105−100) = 200 分；
+#      - 卖方扣费后转让损益 = 200 − 80 = 120 分；卖方余量 60；
+#      - 买方新批成本 buyer_cost_nav=105（按成交价记成本），
+#        接续高水位 buyer_inherited_hwm=110；
+#      - 总份额/水位汇总份额转让前后均为 100（conservation_ok=true）。
+post_json "/api/transfers" "{\"transfer_id\":\"${TID}\",\"seller_batch_id\":\"${TSELL}\",\"buyer_batch_id\":\"${TBUY}\",\"shares\":40,\"price_nav\":105}"
+
+# 12.4 同转让单号、同内容重送：应返回与 12.3 完全相同的原回执，
+#      响应头带 X-Idempotent-Replay: true。
+echo "----------------------------------------------------------------------"
+echo "POST /api/transfers （同号同内容重送，观察响应头）"
+curl -sS -D - -o /tmp/tr-replay.json -X POST "${BASE}/api/transfers" \
+  -H 'Content-Type: application/json' \
+  --data "{\"transfer_id\":\"${TID}\",\"seller_batch_id\":\"${TSELL}\",\"buyer_batch_id\":\"${TBUY}\",\"shares\":40,\"price_nav\":105}" \
+  | grep -iE 'HTTP/|x-idempotent-replay' || true
+pretty < /tmp/tr-replay.json; rm -f /tmp/tr-replay.json
+
+# 12.5 同单号改报份额 41：应 409 transfer_value_conflict，原回执/账目照旧
+post_json "/api/transfers" "{\"transfer_id\":\"${TID}\",\"seller_batch_id\":\"${TSELL}\",\"buyer_batch_id\":\"${TBUY}\",\"shares\":41,\"price_nav\":105}"
+
+# 12.6 超量转让 99999 份（卖方仅剩 60）：应 409 insufficient_remaining_shares 整笔退回
+post_json "/api/transfers" "{\"transfer_id\":\"${TS}-OVER\",\"seller_batch_id\":\"${TSELL}\",\"buyer_batch_id\":\"${TS}-OVER-B\",\"shares\":99999,\"price_nav\":105}"
+
+# 12.7 买方新批号复用已占用的 ${TBUY}：应 409 batch_exists 整笔退回
+post_json "/api/transfers" "{\"transfer_id\":\"${TS}-DUPB\",\"seller_batch_id\":\"${TSELL}\",\"buyer_batch_id\":\"${TBUY}\",\"shares\":10,\"price_nav\":106}"
+
+# 12.8 转让后继续结费 TP2 nav=120：
+#      水位 110 聚合份额 = 卖方剩余 60 + 买方新批 40 = 100（转让不改变水位聚合）；
+#      差额 10、每份费 2 → 本期总费 200；两批水位同步抬到 120。
+post_json "/api/settlements" "{\"period\":\"${TP2}\",\"nav\":120}"
+
+# 12.9 买方按新批 ${TBUY} 赎回 40 份 @125：
+#      重放只覆盖转让之后的 TP2（TP1 不计入买方）→ 累计费 = 40×2 = 80；
+#      成本是成交价 105 → 费前损益 = 40×(125−105) = 800；扣费损益 = 720；
+#      periods_scanned=1。
+post_json "/api/redemptions" "{\"batch_id\":\"${TBUY}\",\"shares\":40,\"exit_nav\":125}"
+
+# 12.10 卖方赎回剩余 60 份 @125：重放 TP1+TP2，每份累计费 2+2=4 → 累计费 240；
+#       费前损益 = 60×(125−100) = 1500；扣费损益 = 1260。
+post_json "/api/redemptions" "{\"batch_id\":\"${TSELL}\",\"shares\":60,\"exit_nav\":125}"
+
+# 12.11 转让回执列表
+get_json "/api/transfers"
+
+# 13) 账目与扣费前后对比（含转让三桶勾稽与份额守恒）
 get_json "/api/summary"
 get_json "/api/batches"
 
 echo "======================================================================"
 echo " 演示完成。可在 ${BASE}/docs 中重复以上操作（示例已预填到 Swagger）。"
 echo " 关键勾稽：/api/summary -> fee_ledger.reconciled 应为 true、reconciliation_diff=0"
+echo "   恒等式：已计总费 = 已赎回份额费 + 已转出(归卖方)费 + 在持份额费（精确分数）"
+echo "   份额守恒：share_conservation.equal=true（基金总份额 = 水位汇总份额）"
 echo "======================================================================"

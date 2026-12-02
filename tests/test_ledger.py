@@ -37,7 +37,8 @@ def test_health_and_docs(client):
     assert client.get("/healthz").status_code == 200
     assert client.get("/docs").status_code == 200
     spec = client.get("/openapi.json").json()
-    for path in ("/api/subscriptions", "/api/settlements", "/api/redemptions", "/api/summary"):
+    for path in ("/api/subscriptions", "/api/settlements", "/api/redemptions",
+                 "/api/transfers", "/api/summary"):
         assert path in spec["paths"]
 
 

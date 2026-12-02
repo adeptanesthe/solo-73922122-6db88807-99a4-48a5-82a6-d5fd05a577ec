@@ -20,7 +20,7 @@
 [2] 题目演示动线：低位申购 → 结费 → 重报/改报 → 部分赎回
   PASS  GET /healthz 200
   PASS  /docs 是 Swagger UI
-  PASS  OpenAPI 包含全部核心路径
+  PASS  OpenAPI 包含全部核心路径（含 /api/transfers）
   PASS  低位申购 100 份 @100 分，初始高水位=100
   PASS  结费 DEMO-P1 nav=110 成功
   PASS  本期总费 = 100×(110-100)×20% = 200 分
@@ -59,20 +59,77 @@
   PASS  份额 0 → 422 校验错误
   PASS  净值 0 → 422 校验错误
 
-[4] 随机事件流差分测试（seed=20261201, ops=260, prefix=RND）
+[3b] 份额转让：低于高水位成交、归费归属、买方新批接续水位与赎回
+  PASS  TRF 卖方申购 100 份 @100
+  PASS  TRF-P1 nav=110 总费 200（100×10/5）
+  PASS  TRF-T1 低于高水位转让 40 份 @105 成功
+  PASS  T1 卖方持有期每份累计费 = P1 的 2 分
+  PASS  T1 转出 40 份在卖方持有期已计业绩费 80 分仍归卖方
+  PASS  T1 卖方费前转让损益 = 40×(105-100) = 200
+  PASS  T1 卖方扣费后转让损益 = 200-80 = 120
+  PASS  T1 后卖方余量 60
+  PASS  T1 买方新批成本=成交价 105、接续高水位 110、份额 40
+  PASS  T1 转让前后基金总份额与水位汇总份额均为 100（同水位过户净变动 0）
+  PASS  T1 回执扫描 1 期且逐期分摊费 80
+  PASS  TRF-T1 同号同内容重送返回逐字相同原回执且带重放头
+  PASS  TRF-T1 同号改份额 41 → 409 transfer_value_conflict
+  PASS  TRF-T1 同号改价 106 → 409 transfer_value_conflict
+  PASS  TRF 超量转让 99999 → 409 整笔退回
+  PASS  超量退回详情给出卖方余量 60
+  PASS  买方新批号 TRF-B1 已占用 → 409 batch_exists
+  PASS  未知卖方转让 → 404 batch_not_found
+  PASS  转让份额 0 → 422
+  PASS  成交价 0 → 422
+  PASS  各类退回后 TRF-S 余量 60、累计转出 40 不变
+  PASS  转让回执列表中 TRF 命名空间仅有 T1（退回单不留账）
+  PASS  TRF-P2 nav=120：同水位聚合 100 份（60+40）→ 总费 200
+  PASS  TRF-T2 第二笔转让 30 份 @118 成功
+  PASS  T2 卖方经历 P1/P2：每份累计费 2+2=4
+  PASS  T2 卖方归费 = 30×4 = 120
+  PASS  T2 费前损益 = 30×(118-100) = 540
+  PASS  T2 扣费转让损益 = 540-120 = 420
+  PASS  T2 后卖方余 30；买方 B2 成本 118、接续水位 120；守恒成立
+  PASS  TRF-P3 nav=121：100 份×1 分×20% = 20 分（精确分数）
+  PASS  TRF 结完 P3 未赎回：三桶 420 = 赎回 0 + 转出 200 + 在持 220
+  PASS  TRF 命名空间三桶恒等式差额 0
+  PASS  全局费账勾稽（含前序已清场景）差额 0
+  PASS  在持阶段全局基金总份额=水位汇总=100（前序场景均已清仓）
+  PASS  买方 TRF-B1 按新批赎回 40 @125 成功
+  PASS  B1 只扫描转让后 P2/P3（P1 不计入买方）
+  PASS  B1 累计费 = 40×(2 + 1/5) = 88（不含转让前 P1 的 80）
+  PASS  B1 费前损益按成交价成本 105：40×(125-105) = 800
+  PASS  B1 扣费损益 = 800-88 = 712
+  PASS  B2 只扫描转让后的 TRF-P3 一期
+  PASS  B2 费 6、费前 90（30×(121-118)）、扣费 84
+  PASS  卖方 TRF-S 清批扫描全部三期
+  PASS  卖方剩余 30：费 126（30×21/5）、费前 750、净 624
+  PASS  TRF 全清后三桶 420 = 赎回 220 + 转出 200 + 在持 0
+  PASS  TRF 全清后命名空间三桶恒等式差额 0
+  PASS  TRF 全清后全局三桶勾稽差额 0
+  PASS  TRF 全清后全局总份额与水位汇总均归零且相等（前序场景亦已清仓）
+  PASS  汇总计数恰为 2 笔转让、2 个受让批（随机/迁移场景在其后运行）
+  PASS  GET /api/transfers 按 seq 返回 T1/T2
+  PASS  全局事件流包含两笔 transfer 事件（seq 顺序入账）
+        TRF 场景关键数： charged=420 redeemed=220 transferred=200 remaining=0 diff=0
+
+[4] 随机事件流差分测试（含转让；seed=20261201, ops=320, prefix=RND）
   PASS  rnd#0 subscribe RND-B0000
   PASS  rnd#1 subscribe RND-B0001
-  PASS  rnd#2 subscribe RND-B0002
-  PASS  rnd#3 settle RND-P0003 nav=95
-  PASS  rnd#3 RND-P0003 本期总费与朴素参考模型一致 ref=0 api=0
-  PASS  rnd#3 回执总费 == 水位明细之和
-  PASS  rnd#4 subscribe RND-B0004
-  PASS  rnd#5 同期同值重放 RND-P0003 取原回执
-  PASS  rnd#5 同期改报 RND-P0003 nav=97 → 409
-  PASS  rnd#5 redeem RND-B0004 r=10 > rem=6 → 409 整笔退回
-  PASS  rnd#5 超量退回后 RND-B0004 余量不变 6
+  PASS  rnd#2 settle RND-P0002 nav=90
+  PASS  rnd#2 RND-P0002 本期总费与朴素参考模型一致 ref=0 api=0
+  PASS  rnd#2 回执总费 == 水位明细之和
+  PASS  rnd#3 redeem RND-B0000 r=10 > rem=8 → 409 整笔退回
+  PASS  rnd#3 超量退回后 RND-B0000 余量不变 8
+  PASS  rnd#4 settle RND-P0004 nav=100
+  PASS  rnd#4 RND-P0004 本期总费与朴素参考模型一致 ref=3 api=3
+  PASS  rnd#4 回执总费 == 水位明细之和
+  PASS  rnd#5 同期同值重放 RND-P0004 取原回执
+  PASS  rnd#5 同期改报 RND-P0004 nav=105 → 409
+  PASS  rnd#5 transfer RND-B0001 r=8 > rem=3 → 409 整笔退回
+  PASS  rnd#5 超量转让详情余量 3
+  PASS  rnd#5 超量转让退回后 RND-B0001 余量不变 3
   PASS  rnd#6 settle RND-P0006 nav=130
-  PASS  rnd#6 RND-P0006 本期总费与朴素参考模型一致 ref=93 api=93
+  PASS  rnd#6 RND-P0006 本期总费与朴素参考模型一致 ref=66 api=66
   PASS  rnd#6 回执总费 == 水位明细之和
   PASS  rnd#7 subscribe RND-B0007
   PASS  rnd#8 subscribe RND-B0008
@@ -85,730 +142,1032 @@
   PASS  rnd#11 settle RND-P0011 nav=120
   PASS  rnd#11 RND-P0011 本期总费与朴素参考模型一致 ref=69 api=69
   PASS  rnd#11 回执总费 == 水位明细之和
-  PASS  rnd#12 settle RND-P0012 nav=110
-  PASS  rnd#12 RND-P0012 本期总费与朴素参考模型一致 ref=0 api=0
-  PASS  rnd#12 回执总费 == 水位明细之和
-  PASS  rnd#13 redeem RND-B0004 r=3 e=100 成功
-  PASS  rnd#13 RND-B0004 累计费 12 == API {'numerator': 12, 'denominator': 1}
-  PASS  rnd#13 RND-B0004 费前损益 -30
-  PASS  rnd#13 RND-B0004 扣费损益 -42
-  PASS  rnd#13 RND-B0004 余量 3
-  PASS  rnd#13 RND-B0004 扫描期数 5
-  PASS  rnd#14 settle RND-P0014 nav=105
-  PASS  rnd#14 RND-P0014 本期总费与朴素参考模型一致 ref=0 api=0
-  PASS  rnd#14 回执总费 == 水位明细之和
-  PASS  rnd#15 redeem RND-B0004 r=4 > rem=3 → 409 整笔退回
-  PASS  rnd#15 超量退回后 RND-B0004 余量不变 3
-  PASS  rnd#16 settle RND-P0016 nav=105
-  PASS  rnd#16 RND-P0016 本期总费与朴素参考模型一致 ref=0 api=0
-  PASS  rnd#16 回执总费 == 水位明细之和
-  PASS  rnd#17 同期同值重放 RND-P0003 取原回执
-  PASS  rnd#17 同期改报 RND-P0003 nav=96 → 409
-  PASS  rnd#17 redeem RND-B0002 r=2 e=95 成功
-  PASS  rnd#17 RND-B0002 累计费 0 == API {'numerator': 0, 'denominator': 1}
-  PASS  rnd#17 RND-B0002 费前损益 -70
-  PASS  rnd#17 RND-B0002 扣费损益 -70
-  PASS  rnd#17 RND-B0002 余量 0
-  PASS  rnd#17 RND-B0002 扫描期数 8
-  PASS  rnd#18 settle RND-P0018 nav=110
-  PASS  rnd#18 RND-P0018 本期总费与朴素参考模型一致 ref=0 api=0
-  PASS  rnd#18 回执总费 == 水位明细之和
-  PASS  rnd#19 settle RND-P0019 nav=110
-  PASS  rnd#19 RND-P0019 本期总费与朴素参考模型一致 ref=0 api=0
-  PASS  rnd#19 回执总费 == 水位明细之和
-  PASS  rnd#20 subscribe RND-B0020
-  PASS  rnd#21 subscribe RND-B0021
-  PASS  rnd#22 redeem RND-B0021 r=8 e=105 成功
-  PASS  rnd#22 RND-B0021 累计费 0 == API {'numerator': 0, 'denominator': 1}
-  PASS  rnd#22 RND-B0021 费前损益 -200
-  PASS  rnd#22 RND-B0021 扣费损益 -200
-  PASS  rnd#22 RND-B0021 余量 11
-  PASS  rnd#22 RND-B0021 扫描期数 0
-  PASS  rnd#23 subscribe RND-B0023
-  PASS  rnd#23 re-subscribe existing RND-B0000 → 409
-  PASS  rnd#24 redeem RND-B0020 r=3 e=95 成功
-  PASS  rnd#24 RND-B0020 累计费 0 == API {'numerator': 0, 'denominator': 1}
-  PASS  rnd#24 RND-B0020 费前损益 0
-  PASS  rnd#24 RND-B0020 扣费损益 0
-  PASS  rnd#24 RND-B0020 余量 13
-  PASS  rnd#24 RND-B0020 扫描期数 0
-  PASS  rnd#25 redeem RND-B0008 r=11 e=130 成功
-  PASS  rnd#25 RND-B0008 累计费 66 == API {'numerator': 66, 'denominator': 1}
-  PASS  rnd#25 RND-B0008 费前损益 440
-  PASS  rnd#25 RND-B0008 扣费损益 374
-  PASS  rnd#25 RND-B0008 余量 3
-  PASS  rnd#25 RND-B0008 扫描期数 8
-  PASS  rnd#26 redeem RND-B0021 r=11 e=100 成功
-  PASS  rnd#26 RND-B0021 累计费 0 == API {'numerator': 0, 'denominator': 1}
-  PASS  rnd#26 RND-B0021 费前损益 -330
-  PASS  rnd#26 RND-B0021 扣费损益 -330
-  PASS  rnd#26 RND-B0021 余量 0
-  PASS  rnd#26 RND-B0021 扫描期数 0
-  PASS  rnd#27 settle RND-P0027 nav=100
-  PASS  rnd#27 RND-P0027 本期总费与朴素参考模型一致 ref=13 api=13
-  PASS  rnd#27 回执总费 == 水位明细之和
-  PASS  rnd#28 subscribe RND-B0028
-  PASS  rnd#29 settle RND-P0029 nav=105
-  PASS  rnd#29 RND-P0029 本期总费与朴素参考模型一致 ref=41 api=41
-  PASS  rnd#29 回执总费 == 水位明细之和
-  PASS  rnd#29 同期同值重放 RND-P0003 取原回执
-  PASS  rnd#29 同期改报 RND-P0003 nav=97 → 409
-  PASS  rnd#30 redeem RND-B0023 r=18 e=130 成功
-  PASS  rnd#30 RND-B0023 累计费 18 == API {'numerator': 18, 'denominator': 1}
-  PASS  rnd#30 RND-B0023 费前损益 540
-  PASS  rnd#30 RND-B0023 扣费损益 522
-  PASS  rnd#30 RND-B0023 余量 2
-  PASS  rnd#30 RND-B0023 扫描期数 2
-  PASS  rnd#31 settle RND-P0031 nav=130
-  PASS  rnd#31 RND-P0031 本期总费与朴素参考模型一致 ref=119 api=119
-  PASS  rnd#31 回执总费 == 水位明细之和
-  PASS  rnd#32 subscribe RND-B0032
-  PASS  rnd#33 redeem RND-B0032 r=6 e=100 成功
-  PASS  rnd#33 RND-B0032 累计费 0 == API {'numerator': 0, 'denominator': 1}
-  PASS  rnd#33 RND-B0032 费前损益 -120
-  PASS  rnd#33 RND-B0032 扣费损益 -120
-  PASS  rnd#33 RND-B0032 余量 1
-  PASS  rnd#33 RND-B0032 扫描期数 0
-  PASS  rnd#34 redeem RND-B0008 r=3 e=110 成功
-  PASS  rnd#34 RND-B0008 累计费 24 == API {'numerator': 24, 'denominator': 1}
-  PASS  rnd#34 RND-B0008 费前损益 60
-  PASS  rnd#34 RND-B0008 扣费损益 36
-  PASS  rnd#34 RND-B0008 余量 0
-  PASS  rnd#34 RND-B0008 扫描期数 11
-  PASS  rnd#35 subscribe RND-B0035
-  PASS  rnd#36 redeem RND-B0000 r=5 e=90 成功
-  PASS  rnd#36 RND-B0000 累计费 30 == API {'numerator': 30, 'denominator': 1}
-  PASS  rnd#36 RND-B0000 费前损益 -50
-  PASS  rnd#36 RND-B0000 扣费损益 -80
-  PASS  rnd#36 RND-B0000 余量 3
-  PASS  rnd#36 RND-B0000 扫描期数 13
-  PASS  rnd#37 settle RND-P0037 nav=105
-  PASS  rnd#37 RND-P0037 本期总费与朴素参考模型一致 ref=0 api=0
-  PASS  rnd#37 回执总费 == 水位明细之和
-  PASS  rnd#38 settle RND-P0038 nav=100
-  PASS  rnd#38 RND-P0038 本期总费与朴素参考模型一致 ref=0 api=0
-  PASS  rnd#38 回执总费 == 水位明细之和
-  PASS  rnd#39 subscribe RND-B0039
-  PASS  rnd#39 re-subscribe existing RND-B0001 → 409
-  PASS  rnd#40 redeem RND-B0035 r=7 e=95 成功
-  PASS  rnd#40 RND-B0035 累计费 0 == API {'numerator': 0, 'denominator': 1}
-  PASS  rnd#40 RND-B0035 费前损益 -105
-  PASS  rnd#40 RND-B0035 扣费损益 -105
-  PASS  rnd#40 RND-B0035 余量 1
-  PASS  rnd#40 RND-B0035 扫描期数 2
-  PASS  rnd#41 同期同值重放 RND-P0037 取原回执
-  PASS  rnd#41 同期改报 RND-P0037 nav=107 → 409
-  PASS  rnd#41 redeem RND-B0023 r=6 > rem=2 → 409 整笔退回
-  PASS  rnd#41 超量退回后 RND-B0023 余量不变 2
-  PASS  rnd#42 redeem RND-B0023 r=7 > rem=2 → 409 整笔退回
-  PASS  rnd#42 超量退回后 RND-B0023 余量不变 2
-  PASS  rnd#43 settle RND-P0043 nav=120
-  PASS  rnd#43 RND-P0043 本期总费与朴素参考模型一致 ref=2 api=2
+  PASS  rnd#12 redeem RND-B0007 r=11 > rem=9 → 409 整笔退回
+  PASS  rnd#12 超量退回后 RND-B0007 余量不变 9
+  PASS  rnd#13 transfer RND-B0001 r=5 > rem=3 → 409 整笔退回
+  PASS  rnd#13 超量转让详情余量 3
+  PASS  rnd#13 超量转让退回后 RND-B0001 余量不变 3
+  PASS  rnd#14 transfer RND-B0001 r=9 > rem=3 → 409 整笔退回
+  PASS  rnd#14 超量转让详情余量 3
+  PASS  rnd#14 超量转让退回后 RND-B0001 余量不变 3
+  PASS  rnd#15 settle RND-P0015 nav=105
+  PASS  rnd#15 RND-P0015 本期总费与朴素参考模型一致 ref=0 api=0
+  PASS  rnd#15 回执总费 == 水位明细之和
+  PASS  rnd#16 transfer RND-TR0016 RND-B0000→RND-TB0016 2@95 成功
+  PASS  rnd#16 转让卖方归费 12 == API {'numerator': 12, 'denominator': 1}
+  PASS  rnd#16 转让卖方费前损益 -10
+  PASS  rnd#16 转让卖方扣费损益 -22
+  PASS  rnd#16 转让后卖方余量 6
+  PASS  rnd#16 买方成本=95、接续水位=130
+  PASS  rnd#16 转让份额守恒（总份额/水位聚合前后相等）
+  PASS  rnd#17 settle RND-P0017 nav=110
+  PASS  rnd#17 RND-P0017 本期总费与朴素参考模型一致 ref=0 api=0
+  PASS  rnd#17 回执总费 == 水位明细之和
+  PASS  rnd#17 同期同值重放 RND-P0009 取原回执
+  PASS  rnd#17 同期改报 RND-P0009 nav=107 → 409
+  PASS  rnd#18 subscribe RND-B0018
+  PASS  rnd#19 subscribe RND-B0019
+  PASS  rnd#20 转让同号同内容重送 RND-TR0016 取原回执
+  PASS  rnd#20 转让同号改报 RND-TR0016 → 409 transfer_value_conflict
+  PASS  rnd#20 redeem RND-B0007 r=2 e=100 成功
+  PASS  rnd#20 RND-B0007 累计费 6 == API {'numerator': 6, 'denominator': 1}
+  PASS  rnd#20 RND-B0007 费前损益 -10
+  PASS  rnd#20 RND-B0007 扣费损益 -16
+  PASS  rnd#20 RND-B0007 余量 7
+  PASS  rnd#20 RND-B0007 扫描期数 5
+  PASS  rnd#21 redeem RND-B0000 r=8 > rem=6 → 409 整笔退回
+  PASS  rnd#21 超量退回后 RND-B0000 余量不变 6
+  PASS  rnd#22 redeem RND-B0008 r=3 e=95 成功
+  PASS  rnd#22 RND-B0008 累计费 18 == API {'numerator': 18, 'denominator': 1}
+  PASS  rnd#22 RND-B0008 费前损益 15
+  PASS  rnd#22 RND-B0008 扣费损益 -3
+  PASS  rnd#22 RND-B0008 余量 11
+  PASS  rnd#22 RND-B0008 扫描期数 5
+  PASS  rnd#23 transfer RND-B0007 r=11 > rem=7 → 409 整笔退回
+  PASS  rnd#23 超量转让详情余量 7
+  PASS  rnd#23 超量转让退回后 RND-B0007 余量不变 7
+  PASS  rnd#24 transfer RND-TR0024 RND-B0008→RND-TB0024 5@100 成功
+  PASS  rnd#24 转让卖方归费 30 == API {'numerator': 30, 'denominator': 1}
+  PASS  rnd#24 转让卖方费前损益 50
+  PASS  rnd#24 转让卖方扣费损益 20
+  PASS  rnd#24 转让后卖方余量 6
+  PASS  rnd#24 买方成本=100、接续水位=120
+  PASS  rnd#24 转让份额守恒（总份额/水位聚合前后相等）
+  PASS  rnd#25 subscribe RND-B0025
+  PASS  rnd#26 settle RND-P0026 nav=105
+  PASS  rnd#26 RND-P0026 本期总费与朴素参考模型一致 ref=40 api=40
+  PASS  rnd#26 回执总费 == 水位明细之和
+  PASS  rnd#27 subscribe RND-B0027
+  PASS  rnd#28 settle RND-P0028 nav=120
+  PASS  rnd#28 RND-P0028 本期总费与朴素参考模型一致 ref=60 api=60
+  PASS  rnd#28 回执总费 == 水位明细之和
+  PASS  rnd#29 subscribe RND-B0029
+  PASS  rnd#29 同期同值重放 RND-P0011 取原回执
+  PASS  rnd#29 同期改报 RND-P0011 nav=121 → 409
+  PASS  rnd#30 transfer RND-TR0030 RND-B0018→RND-TB0030 12@105 成功
+  PASS  rnd#30 转让卖方归费 60 == API {'numerator': 60, 'denominator': 1}
+  PASS  rnd#30 转让卖方费前损益 120
+  PASS  rnd#30 转让卖方扣费损益 60
+  PASS  rnd#30 转让后卖方余量 4
+  PASS  rnd#30 买方成本=105、接续水位=120
+  PASS  rnd#30 转让份额守恒（总份额/水位聚合前后相等）
+  PASS  rnd#31 subscribe RND-B0031
+  PASS  rnd#32 settle RND-P0032 nav=105
+  PASS  rnd#32 RND-P0032 本期总费与朴素参考模型一致 ref=44 api=44
+  PASS  rnd#32 回执总费 == 水位明细之和
+  PASS  rnd#33 settle RND-P0033 nav=100
+  PASS  rnd#33 RND-P0033 本期总费与朴素参考模型一致 ref=0 api=0
+  PASS  rnd#33 回执总费 == 水位明细之和
+  PASS  rnd#33 转让同号同内容重送 RND-TR0024 取原回执
+  PASS  rnd#33 转让同号改报 RND-TR0024 → 409 transfer_value_conflict
+  PASS  rnd#34 subscribe RND-B0034
+  PASS  rnd#35 redeem RND-B0001 r=6 > rem=3 → 409 整笔退回
+  PASS  rnd#35 超量退回后 RND-B0001 余量不变 3
+  PASS  rnd#36 transfer RND-B0031 r=17 > rem=12 → 409 整笔退回
+  PASS  rnd#36 超量转让详情余量 12
+  PASS  rnd#36 超量转让退回后 RND-B0031 余量不变 12
+  PASS  rnd#37 redeem RND-TB0016 r=7 > rem=2 → 409 整笔退回
+  PASS  rnd#37 超量退回后 RND-TB0016 余量不变 2
+  PASS  rnd#38 redeem RND-B0025 r=10 > rem=4 → 409 整笔退回
+  PASS  rnd#38 超量退回后 RND-B0025 余量不变 4
+  PASS  rnd#39 settle RND-P0039 nav=120
+  PASS  rnd#39 RND-P0039 本期总费与朴素参考模型一致 ref=70 api=70
+  PASS  rnd#39 回执总费 == 水位明细之和
+  PASS  rnd#40 redeem RND-B0007 r=2 e=90 成功
+  PASS  rnd#40 RND-B0007 累计费 6 == API {'numerator': 6, 'denominator': 1}
+  PASS  rnd#40 RND-B0007 费前损益 -30
+  PASS  rnd#40 RND-B0007 扣费损益 -36
+  PASS  rnd#40 RND-B0007 余量 5
+  PASS  rnd#40 RND-B0007 扫描期数 10
+  PASS  rnd#41 同期同值重放 RND-P0026 取原回执
+  PASS  rnd#41 同期改报 RND-P0026 nav=106 → 409
+  PASS  rnd#41 transfer RND-B0018 r=5 > rem=4 → 409 整笔退回
+  PASS  rnd#41 超量转让详情余量 4
+  PASS  rnd#41 超量转让退回后 RND-B0018 余量不变 4
+  PASS  rnd#42 settle RND-P0042 nav=120
+  PASS  rnd#42 RND-P0042 本期总费与朴素参考模型一致 ref=0 api=0
+  PASS  rnd#42 回执总费 == 水位明细之和
+  PASS  rnd#43 settle RND-P0043 nav=110
+  PASS  rnd#43 RND-P0043 本期总费与朴素参考模型一致 ref=0 api=0
   PASS  rnd#43 回执总费 == 水位明细之和
-  PASS  rnd#44 settle RND-P0044 nav=120
-  PASS  rnd#44 RND-P0044 本期总费与朴素参考模型一致 ref=0 api=0
-  PASS  rnd#44 回执总费 == 水位明细之和
-  PASS  rnd#45 redeem RND-B0002 r=1 > rem=0 → 409 整笔退回
-  PASS  rnd#45 超量退回后 RND-B0002 余量不变 0
-  PASS  rnd#46 redeem RND-B0023 r=1 e=110 成功
-  PASS  rnd#46 RND-B0023 累计费 6 == API {'numerator': 6, 'denominator': 1}
-  PASS  rnd#46 RND-B0023 费前损益 10
-  PASS  rnd#46 RND-B0023 扣费损益 4
-  PASS  rnd#46 RND-B0023 余量 1
-  PASS  rnd#46 RND-B0023 扫描期数 7
-  PASS  rnd#47 settle RND-P0047 nav=105
+  PASS  rnd#44 redeem RND-TB0030 r=13 > rem=12 → 409 整笔退回
+  PASS  rnd#44 超量退回后 RND-TB0030 余量不变 12
+  PASS  rnd#45 transfer RND-TR0045 RND-B0018→RND-TB0045 3@95 成功
+  PASS  rnd#45 转让卖方归费 15 == API {'numerator': 15, 'denominator': 1}
+  PASS  rnd#45 转让卖方费前损益 0
+  PASS  rnd#45 转让卖方扣费损益 -15
+  PASS  rnd#45 转让后卖方余量 1
+  PASS  rnd#45 买方成本=95、接续水位=120
+  PASS  rnd#45 转让份额守恒（总份额/水位聚合前后相等）
+  PASS  rnd#46 subscribe RND-B0046
+  PASS  rnd#46 转让同号同内容重送 RND-TR0045 取原回执
+  PASS  rnd#46 转让同号改报 RND-TR0045 → 409 transfer_value_conflict
+  PASS  rnd#47 settle RND-P0047 nav=100
   PASS  rnd#47 RND-P0047 本期总费与朴素参考模型一致 ref=0 api=0
   PASS  rnd#47 回执总费 == 水位明细之和
-  PASS  rnd#48 settle RND-P0048 nav=100
-  PASS  rnd#48 RND-P0048 本期总费与朴素参考模型一致 ref=0 api=0
-  PASS  rnd#48 回执总费 == 水位明细之和
-  PASS  rnd#49 redeem RND-B0023 r=4 > rem=1 → 409 整笔退回
-  PASS  rnd#49 超量退回后 RND-B0023 余量不变 1
-  PASS  rnd#50 redeem RND-B0028 r=7 > rem=4 → 409 整笔退回
-  PASS  rnd#50 超量退回后 RND-B0028 余量不变 4
-  PASS  rnd#51 redeem RND-B0008 r=2 > rem=0 → 409 整笔退回
-  PASS  rnd#51 超量退回后 RND-B0008 余量不变 0
-  PASS  rnd#52 subscribe RND-B0052
-  PASS  rnd#53 settle RND-P0053 nav=130
-  PASS  rnd#53 RND-P0053 本期总费与朴素参考模型一致 ref=20 api=20
-  PASS  rnd#53 回执总费 == 水位明细之和
-  PASS  rnd#53 同期同值重放 RND-P0044 取原回执
-  PASS  rnd#53 同期改报 RND-P0044 nav=125 → 409
+  PASS  rnd#48 transfer RND-TR0048 RND-B0027→RND-TB0048 11@110 成功
+  PASS  rnd#48 转让卖方归费 0 == API {'numerator': 0, 'denominator': 1}
+  PASS  rnd#48 转让卖方费前损益 -220
+  PASS  rnd#48 转让卖方扣费损益 -220
+  PASS  rnd#48 转让后卖方余量 7
+  PASS  rnd#48 买方成本=110、接续水位=130
+  PASS  rnd#48 转让份额守恒（总份额/水位聚合前后相等）
+  PASS  rnd#49 settle RND-P0049 nav=90
+  PASS  rnd#49 RND-P0049 本期总费与朴素参考模型一致 ref=0 api=0
+  PASS  rnd#49 回执总费 == 水位明细之和
+  PASS  rnd#50 redeem RND-TB0030 r=6 e=100 成功
+  PASS  rnd#50 RND-TB0030 累计费 0 == API {'numerator': 0, 'denominator': 1}
+  PASS  rnd#50 RND-TB0030 费前损益 -30
+  PASS  rnd#50 RND-TB0030 扣费损益 -30
+  PASS  rnd#50 RND-TB0030 余量 6
+  PASS  rnd#50 RND-TB0030 扫描期数 7
+  PASS  rnd#51 subscribe RND-B0051
+  PASS  rnd#51 re-subscribe existing RND-B0027 → 409
+  PASS  rnd#52 redeem RND-TB0024 r=7 > rem=5 → 409 整笔退回
+  PASS  rnd#52 超量退回后 RND-TB0024 余量不变 5
+  PASS  rnd#53 同期同值重放 RND-P0028 取原回执
+  PASS  rnd#53 同期改报 RND-P0028 nav=121 → 409
+  PASS  rnd#53 transfer RND-TR0053 RND-TB0045→RND-TB0053 2@95 成功
+  PASS  rnd#53 转让卖方归费 0 == API {'numerator': 0, 'denominator': 1}
+  PASS  rnd#53 转让卖方费前损益 0
+  PASS  rnd#53 转让卖方扣费损益 0
+  PASS  rnd#53 转让后卖方余量 1
+  PASS  rnd#53 买方成本=95、接续水位=120
+  PASS  rnd#53 转让份额守恒（总份额/水位聚合前后相等）
   PASS  rnd#54 subscribe RND-B0054
-  PASS  rnd#55 redeem RND-B0023 r=3 > rem=1 → 409 整笔退回
-  PASS  rnd#55 超量退回后 RND-B0023 余量不变 1
-  PASS  rnd#56 settle RND-P0056 nav=90
-  PASS  rnd#56 RND-P0056 本期总费与朴素参考模型一致 ref=0 api=0
-  PASS  rnd#56 回执总费 == 水位明细之和
-  PASS  rnd#57 redeem RND-B0008 r=5 > rem=0 → 409 整笔退回
-  PASS  rnd#57 超量退回后 RND-B0008 余量不变 0
-  PASS  rnd#58 redeem RND-B0001 r=3 e=120 成功
-  PASS  rnd#58 RND-B0001 累计费 21 == API {'numerator': 21, 'denominator': 1}
-  PASS  rnd#58 RND-B0001 费前损益 75
-  PASS  rnd#58 RND-B0001 扣费损益 54
-  PASS  rnd#58 RND-B0001 余量 0
-  PASS  rnd#58 RND-B0001 扫描期数 21
-  PASS  rnd#59 redeem RND-B0002 r=1 > rem=0 → 409 整笔退回
-  PASS  rnd#59 超量退回后 RND-B0002 余量不变 0
-  PASS  rnd#60 subscribe RND-B0060
-  PASS  rnd#61 subscribe RND-B0061
-  PASS  rnd#62 redeem RND-B0054 r=10 e=90 成功
-  PASS  rnd#62 RND-B0054 累计费 0 == API {'numerator': 0, 'denominator': 1}
-  PASS  rnd#62 RND-B0054 费前损益 -150
-  PASS  rnd#62 RND-B0054 扣费损益 -150
-  PASS  rnd#62 RND-B0054 余量 8
-  PASS  rnd#62 RND-B0054 扫描期数 1
-  PASS  rnd#63 settle RND-P0063 nav=95
-  PASS  rnd#63 RND-P0063 本期总费与朴素参考模型一致 ref=0 api=0
-  PASS  rnd#63 回执总费 == 水位明细之和
-  PASS  rnd#64 subscribe RND-B0064
-  PASS  rnd#64 re-subscribe existing RND-B0035 → 409
-  PASS  rnd#65 settle RND-P0065 nav=105
-  PASS  rnd#65 RND-P0065 本期总费与朴素参考模型一致 ref=10 api=10
+  PASS  rnd#54 re-subscribe existing RND-TB0030 → 409
+  PASS  rnd#55 redeem RND-B0025 r=10 > rem=4 → 409 整笔退回
+  PASS  rnd#55 超量退回后 RND-B0025 余量不变 4
+  PASS  rnd#56 redeem RND-B0025 r=5 > rem=4 → 409 整笔退回
+  PASS  rnd#56 超量退回后 RND-B0025 余量不变 4
+  PASS  rnd#57 redeem RND-B0029 r=5 e=100 成功
+  PASS  rnd#57 RND-B0029 累计费 20 == API {'numerator': 20, 'denominator': 1}
+  PASS  rnd#57 RND-B0029 费前损益 0
+  PASS  rnd#57 RND-B0029 扣费损益 -20
+  PASS  rnd#57 RND-B0029 余量 3
+  PASS  rnd#57 RND-B0029 扫描期数 7
+  PASS  rnd#58 settle RND-P0058 nav=100
+  PASS  rnd#58 RND-P0058 本期总费与朴素参考模型一致 ref=0 api=0
+  PASS  rnd#58 回执总费 == 水位明细之和
+  PASS  rnd#59 转让同号同内容重送 RND-TR0024 取原回执
+  PASS  rnd#59 转让同号改报 RND-TR0024 → 409 transfer_value_conflict
+  PASS  rnd#59 redeem RND-B0007 r=4 e=100 成功
+  PASS  rnd#59 RND-B0007 累计费 12 == API {'numerator': 12, 'denominator': 1}
+  PASS  rnd#59 RND-B0007 费前损益 -20
+  PASS  rnd#59 RND-B0007 扣费损益 -32
+  PASS  rnd#59 RND-B0007 余量 1
+  PASS  rnd#59 RND-B0007 扫描期数 15
+  PASS  rnd#60 redeem RND-B0051 r=20 > rem=14 → 409 整笔退回
+  PASS  rnd#60 超量退回后 RND-B0051 余量不变 14
+  PASS  rnd#61 settle RND-P0061 nav=90
+  PASS  rnd#61 RND-P0061 本期总费与朴素参考模型一致 ref=0 api=0
+  PASS  rnd#61 回执总费 == 水位明细之和
+  PASS  rnd#62 settle RND-P0062 nav=120
+  PASS  rnd#62 RND-P0062 本期总费与朴素参考模型一致 ref=106 api=106
+  PASS  rnd#62 回执总费 == 水位明细之和
+  PASS  rnd#63 transfer RND-B0051 r=20 > rem=14 → 409 整笔退回
+  PASS  rnd#63 超量转让详情余量 14
+  PASS  rnd#63 超量转让退回后 RND-B0051 余量不变 14
+  PASS  rnd#64 settle RND-P0064 nav=130
+  PASS  rnd#64 RND-P0064 本期总费与朴素参考模型一致 ref=164 api=164
+  PASS  rnd#64 回执总费 == 水位明细之和
+  PASS  rnd#65 settle RND-P0065 nav=90
+  PASS  rnd#65 RND-P0065 本期总费与朴素参考模型一致 ref=0 api=0
   PASS  rnd#65 回执总费 == 水位明细之和
-  PASS  rnd#65 同期同值重放 RND-P0053 取原回执
-  PASS  rnd#65 同期改报 RND-P0053 nav=135 → 409
-  PASS  rnd#66 redeem RND-B0039 r=10 > rem=9 → 409 整笔退回
-  PASS  rnd#66 超量退回后 RND-B0039 余量不变 9
-  PASS  rnd#67 subscribe RND-B0067
-  PASS  rnd#68 subscribe RND-B0068
-  PASS  rnd#69 subscribe RND-B0069
-  PASS  rnd#70 subscribe RND-B0070
-  PASS  rnd#71 redeem RND-B0000 r=8 > rem=3 → 409 整笔退回
-  PASS  rnd#71 超量退回后 RND-B0000 余量不变 3
-  PASS  rnd#72 redeem RND-B0064 r=5 e=120 成功
-  PASS  rnd#72 RND-B0064 累计费 0 == API {'numerator': 0, 'denominator': 1}
-  PASS  rnd#72 RND-B0064 费前损益 50
-  PASS  rnd#72 RND-B0064 扣费损益 50
-  PASS  rnd#72 RND-B0064 余量 2
-  PASS  rnd#72 RND-B0064 扫描期数 1
+  PASS  rnd#65 同期同值重放 RND-P0042 取原回执
+  PASS  rnd#65 同期改报 RND-P0042 nav=122 → 409
+  PASS  rnd#66 settle RND-P0066 nav=105
+  PASS  rnd#66 RND-P0066 本期总费与朴素参考模型一致 ref=0 api=0
+  PASS  rnd#66 回执总费 == 水位明细之和
+  PASS  rnd#67 transfer RND-B0001 r=6 > rem=3 → 409 整笔退回
+  PASS  rnd#67 超量转让详情余量 3
+  PASS  rnd#67 超量转让退回后 RND-B0001 余量不变 3
+  PASS  rnd#68 transfer RND-TB0030 r=11 > rem=6 → 409 整笔退回
+  PASS  rnd#68 超量转让详情余量 6
+  PASS  rnd#68 超量转让退回后 RND-TB0030 余量不变 6
+  PASS  rnd#69 redeem RND-TB0048 r=17 > rem=11 → 409 整笔退回
+  PASS  rnd#69 超量退回后 RND-TB0048 余量不变 11
+  PASS  rnd#70 redeem RND-B0008 r=7 > rem=6 → 409 整笔退回
+  PASS  rnd#70 超量退回后 RND-B0008 余量不变 6
+  PASS  rnd#71 subscribe RND-B0071
+  PASS  rnd#72 settle RND-P0072 nav=105
+  PASS  rnd#72 RND-P0072 本期总费与朴素参考模型一致 ref=21 api=21
+  PASS  rnd#72 回执总费 == 水位明细之和
+  PASS  rnd#72 转让同号同内容重送 RND-TR0016 取原回执
+  PASS  rnd#72 转让同号改报 RND-TR0016 → 409 transfer_value_conflict
   PASS  rnd#73 settle RND-P0073 nav=130
-  PASS  rnd#73 RND-P0073 本期总费与朴素参考模型一致 ref=252 api=252
+  PASS  rnd#73 RND-P0073 本期总费与朴素参考模型一致 ref=35 api=35
   PASS  rnd#73 回执总费 == 水位明细之和
-  PASS  rnd#74 settle RND-P0074 nav=90
+  PASS  rnd#74 settle RND-P0074 nav=100
   PASS  rnd#74 RND-P0074 本期总费与朴素参考模型一致 ref=0 api=0
   PASS  rnd#74 回执总费 == 水位明细之和
-  PASS  rnd#75 settle RND-P0075 nav=120
-  PASS  rnd#75 RND-P0075 本期总费与朴素参考模型一致 ref=0 api=0
-  PASS  rnd#75 回执总费 == 水位明细之和
-  PASS  rnd#76 settle RND-P0076 nav=105
-  PASS  rnd#76 RND-P0076 本期总费与朴素参考模型一致 ref=0 api=0
-  PASS  rnd#76 回执总费 == 水位明细之和
-  PASS  rnd#77 同期同值重放 RND-P0063 取原回执
-  PASS  rnd#77 同期改报 RND-P0063 nav=96 → 409
-  PASS  rnd#77 redeem RND-B0060 r=5 e=110 成功
-  PASS  rnd#77 RND-B0060 累计费 30 == API {'numerator': 30, 'denominator': 1}
-  PASS  rnd#77 RND-B0060 费前损益 50
-  PASS  rnd#77 RND-B0060 扣费损益 20
-  PASS  rnd#77 RND-B0060 余量 5
-  PASS  rnd#77 RND-B0060 扫描期数 6
-  PASS  rnd#78 subscribe RND-B0078
-  PASS  rnd#79 redeem RND-B0061 r=6 e=120 成功
-  PASS  rnd#79 RND-B0061 累计费 30 == API {'numerator': 30, 'denominator': 1}
-  PASS  rnd#79 RND-B0061 费前损益 90
-  PASS  rnd#79 RND-B0061 扣费损益 60
-  PASS  rnd#79 RND-B0061 余量 0
-  PASS  rnd#79 RND-B0061 扫描期数 6
-  PASS  rnd#80 subscribe RND-B0080
-  PASS  rnd#80 re-subscribe existing RND-B0080 → 409
-  PASS  rnd#81 subscribe RND-B0081
-  PASS  rnd#82 redeem RND-B0002 r=5 > rem=0 → 409 整笔退回
-  PASS  rnd#82 超量退回后 RND-B0002 余量不变 0
-  PASS  rnd#83 redeem RND-B0054 r=8 e=100 成功
-  PASS  rnd#83 RND-B0054 累计费 40 == API {'numerator': 40, 'denominator': 1}
-  PASS  rnd#83 RND-B0054 费前损益 -40
-  PASS  rnd#83 RND-B0054 扣费损益 -80
-  PASS  rnd#83 RND-B0054 余量 0
-  PASS  rnd#83 RND-B0054 扫描期数 7
-  PASS  rnd#84 redeem RND-B0080 r=19 > rem=16 → 409 整笔退回
-  PASS  rnd#84 超量退回后 RND-B0080 余量不变 16
-  PASS  rnd#85 redeem RND-B0070 r=6 e=100 成功
-  PASS  rnd#85 RND-B0070 累计费 12 == API {'numerator': 12, 'denominator': 1}
-  PASS  rnd#85 RND-B0070 费前损益 -120
-  PASS  rnd#85 RND-B0070 扣费损益 -132
-  PASS  rnd#85 RND-B0070 余量 14
-  PASS  rnd#85 RND-B0070 扫描期数 4
-  PASS  rnd#86 redeem RND-B0007 r=8 e=105 成功
-  PASS  rnd#86 RND-B0007 累计费 40 == API {'numerator': 40, 'denominator': 1}
-  PASS  rnd#86 RND-B0007 费前损益 0
-  PASS  rnd#86 RND-B0007 扣费损益 -40
-  PASS  rnd#86 RND-B0007 余量 1
-  PASS  rnd#86 RND-B0007 扫描期数 25
-  PASS  rnd#87 redeem RND-B0020 r=7 e=100 成功
-  PASS  rnd#87 RND-B0020 累计费 49 == API {'numerator': 49, 'denominator': 1}
-  PASS  rnd#87 RND-B0020 费前损益 35
-  PASS  rnd#87 RND-B0020 扣费损益 -14
-  PASS  rnd#87 RND-B0020 余量 6
-  PASS  rnd#87 RND-B0020 扫描期数 17
+  PASS  rnd#75 transfer RND-TB0053 r=3 > rem=2 → 409 整笔退回
+  PASS  rnd#75 超量转让详情余量 2
+  PASS  rnd#75 超量转让退回后 RND-TB0053 余量不变 2
+  PASS  rnd#76 transfer RND-B0046 r=19 > rem=18 → 409 整笔退回
+  PASS  rnd#76 超量转让详情余量 18
+  PASS  rnd#76 超量转让退回后 RND-B0046 余量不变 18
+  PASS  rnd#77 subscribe RND-B0077
+  PASS  rnd#77 同期同值重放 RND-P0017 取原回执
+  PASS  rnd#77 同期改报 RND-P0017 nav=115 → 409
+  PASS  rnd#78 redeem RND-B0001 r=8 > rem=3 → 409 整笔退回
+  PASS  rnd#78 超量退回后 RND-B0001 余量不变 3
+  PASS  rnd#79 redeem RND-TB0016 r=5 > rem=2 → 409 整笔退回
+  PASS  rnd#79 超量退回后 RND-TB0016 余量不变 2
+  PASS  rnd#80 transfer RND-TR0080 RND-B0077→RND-TB0080 14@105 成功
+  PASS  rnd#80 转让卖方归费 0 == API {'numerator': 0, 'denominator': 1}
+  PASS  rnd#80 转让卖方费前损益 70
+  PASS  rnd#80 转让卖方扣费损益 70
+  PASS  rnd#80 转让后卖方余量 6
+  PASS  rnd#80 买方成本=105、接续水位=100
+  PASS  rnd#80 转让份额守恒（总份额/水位聚合前后相等）
+  PASS  rnd#81 settle RND-P0081 nav=130
+  PASS  rnd#81 RND-P0081 本期总费与朴素参考模型一致 ref=120 api=120
+  PASS  rnd#81 回执总费 == 水位明细之和
+  PASS  rnd#82 transfer RND-TR0082 RND-B0008→RND-TB0082 1@110 成功
+  PASS  rnd#82 转让卖方归费 8 == API {'numerator': 8, 'denominator': 1}
+  PASS  rnd#82 转让卖方费前损益 20
+  PASS  rnd#82 转让卖方扣费损益 12
+  PASS  rnd#82 转让后卖方余量 5
+  PASS  rnd#82 买方成本=110、接续水位=130
+  PASS  rnd#82 转让份额守恒（总份额/水位聚合前后相等）
+  PASS  rnd#83 redeem RND-B0034 r=4 > rem=2 → 409 整笔退回
+  PASS  rnd#83 超量退回后 RND-B0034 余量不变 2
+  PASS  rnd#84 settle RND-P0084 nav=105
+  PASS  rnd#84 RND-P0084 本期总费与朴素参考模型一致 ref=0 api=0
+  PASS  rnd#84 回执总费 == 水位明细之和
+  PASS  rnd#85 subscribe RND-B0085
+  PASS  rnd#85 转让同号同内容重送 RND-TR0053 取原回执
+  PASS  rnd#85 转让同号改报 RND-TR0053 → 409 transfer_value_conflict
+  PASS  rnd#86 redeem RND-TB0045 r=1 e=90 成功
+  PASS  rnd#86 RND-TB0045 累计费 2 == API {'numerator': 2, 'denominator': 1}
+  PASS  rnd#86 RND-TB0045 费前损益 -5
+  PASS  rnd#86 RND-TB0045 扣费损益 -7
+  PASS  rnd#86 RND-TB0045 余量 0
+  PASS  rnd#86 RND-TB0045 扫描期数 13
+  PASS  rnd#87 settle RND-P0087 nav=95
+  PASS  rnd#87 RND-P0087 本期总费与朴素参考模型一致 ref=0 api=0
+  PASS  rnd#87 回执总费 == 水位明细之和
   PASS  rnd#88 subscribe RND-B0088
-  PASS  rnd#89 同期同值重放 RND-P0012 取原回执
-  PASS  rnd#89 同期改报 RND-P0012 nav=111 → 409
-  PASS  rnd#89 redeem RND-B0007 r=6 > rem=1 → 409 整笔退回
-  PASS  rnd#89 超量退回后 RND-B0007 余量不变 1
-  PASS  rnd#90 settle RND-P0090 nav=100
-  PASS  rnd#90 RND-P0090 本期总费与朴素参考模型一致 ref=16 api=16
-  PASS  rnd#90 回执总费 == 水位明细之和
-  PASS  rnd#91 settle RND-P0091 nav=130
-  PASS  rnd#91 RND-P0091 本期总费与朴素参考模型一致 ref=264 api=264
-  PASS  rnd#91 回执总费 == 水位明细之和
-  PASS  rnd#92 subscribe RND-B0092
-  PASS  rnd#93 subscribe RND-B0093
-  PASS  rnd#94 settle RND-P0094 nav=105
-  PASS  rnd#94 RND-P0094 本期总费与朴素参考模型一致 ref=12 api=12
-  PASS  rnd#94 回执总费 == 水位明细之和
-  PASS  rnd#95 subscribe RND-B0095
-  PASS  rnd#96 settle RND-P0096 nav=120
-  PASS  rnd#96 RND-P0096 本期总费与朴素参考模型一致 ref=83 api=83
-  PASS  rnd#96 回执总费 == 水位明细之和
-  PASS  rnd#97 settle RND-P0097 nav=95
-  PASS  rnd#97 RND-P0097 本期总费与朴素参考模型一致 ref=0 api=0
-  PASS  rnd#97 回执总费 == 水位明细之和
-  PASS  rnd#98 redeem RND-B0064 r=2 e=100 成功
-  PASS  rnd#98 RND-B0064 累计费 8 == API {'numerator': 8, 'denominator': 1}
-  PASS  rnd#98 RND-B0064 费前损益 -20
-  PASS  rnd#98 RND-B0064 扣费损益 -28
-  PASS  rnd#98 RND-B0064 余量 0
-  PASS  rnd#98 RND-B0064 扫描期数 10
-  PASS  rnd#99 settle RND-P0099 nav=130
-  PASS  rnd#99 RND-P0099 本期总费与朴素参考模型一致 ref=40 api=40
-  PASS  rnd#99 回执总费 == 水位明细之和
-  PASS  rnd#100 redeem RND-B0069 r=2 e=120 成功
-  PASS  rnd#100 RND-B0069 累计费 12 == API {'numerator': 12, 'denominator': 1}
-  PASS  rnd#100 RND-B0069 费前损益 40
-  PASS  rnd#100 RND-B0069 扣费损益 28
-  PASS  rnd#100 RND-B0069 余量 1
-  PASS  rnd#100 RND-B0069 扫描期数 10
-  PASS  rnd#101 同期同值重放 RND-P0014 取原回执
-  PASS  rnd#101 同期改报 RND-P0014 nav=107 → 409
-  PASS  rnd#101 redeem RND-B0069 r=7 > rem=1 → 409 整笔退回
-  PASS  rnd#101 超量退回后 RND-B0069 余量不变 1
-  PASS  rnd#102 subscribe RND-B0102
-  PASS  rnd#103 settle RND-P0103 nav=105
-  PASS  rnd#103 RND-P0103 本期总费与朴素参考模型一致 ref=39 api=39
-  PASS  rnd#103 回执总费 == 水位明细之和
-  PASS  rnd#104 redeem RND-B0023 r=3 > rem=1 → 409 整笔退回
-  PASS  rnd#104 超量退回后 RND-B0023 余量不变 1
-  PASS  rnd#105 subscribe RND-B0105
-  PASS  rnd#106 settle RND-P0106 nav=120
-  PASS  rnd#106 RND-P0106 本期总费与朴素参考模型一致 ref=42 api=42
-  PASS  rnd#106 回执总费 == 水位明细之和
-  PASS  rnd#107 redeem RND-B0035 r=1 e=120 成功
-  PASS  rnd#107 RND-B0035 累计费 4 == API {'numerator': 4, 'denominator': 1}
-  PASS  rnd#107 RND-B0035 费前损益 10
-  PASS  rnd#107 RND-B0035 扣费损益 6
-  PASS  rnd#107 RND-B0035 余量 0
-  PASS  rnd#107 RND-B0035 扫描期数 22
-  PASS  rnd#108 redeem RND-B0008 r=1 > rem=0 → 409 整笔退回
-  PASS  rnd#108 超量退回后 RND-B0008 余量不变 0
-  PASS  rnd#109 subscribe RND-B0109
-  PASS  rnd#110 redeem RND-B0088 r=13 > rem=8 → 409 整笔退回
-  PASS  rnd#110 超量退回后 RND-B0088 余量不变 8
-  PASS  rnd#111 redeem RND-B0020 r=1 e=130 成功
-  PASS  rnd#111 RND-B0020 累计费 7 == API {'numerator': 7, 'denominator': 1}
-  PASS  rnd#111 RND-B0020 费前损益 35
-  PASS  rnd#111 RND-B0020 扣费损益 28
-  PASS  rnd#111 RND-B0020 余量 5
-  PASS  rnd#111 RND-B0020 扫描期数 25
-  PASS  rnd#112 subscribe RND-B0112
+  PASS  rnd#89 同期同值重放 RND-P0009 取原回执
+  PASS  rnd#89 同期改报 RND-P0009 nav=110 → 409
+  PASS  rnd#89 redeem RND-B0031 r=11 e=95 成功
+  PASS  rnd#89 RND-B0031 累计费 88 == API {'numerator': 88, 'denominator': 1}
+  PASS  rnd#89 RND-B0031 费前损益 55
+  PASS  rnd#89 RND-B0031 扣费损益 -33
+  PASS  rnd#89 RND-B0031 余量 1
+  PASS  rnd#89 RND-B0031 扫描期数 19
+  PASS  rnd#90 transfer RND-TR0090 RND-B0071→RND-TB0090 3@100 成功
+  PASS  rnd#90 转让卖方归费 24 == API {'numerator': 24, 'denominator': 1}
+  PASS  rnd#90 转让卖方费前损益 30
+  PASS  rnd#90 转让卖方扣费损益 6
+  PASS  rnd#90 转让后卖方余量 4
+  PASS  rnd#90 买方成本=100、接续水位=130
+  PASS  rnd#90 转让份额守恒（总份额/水位聚合前后相等）
+  PASS  rnd#91 redeem RND-B0071 r=1 e=100 成功
+  PASS  rnd#91 RND-B0071 累计费 8 == API {'numerator': 8, 'denominator': 1}
+  PASS  rnd#91 RND-B0071 费前损益 10
+  PASS  rnd#91 RND-B0071 扣费损益 2
+  PASS  rnd#91 RND-B0071 余量 3
+  PASS  rnd#91 RND-B0071 扫描期数 6
+  PASS  rnd#92 redeem RND-B0027 r=5 e=105 成功
+  PASS  rnd#92 RND-B0027 累计费 0 == API {'numerator': 0, 'denominator': 1}
+  PASS  rnd#92 RND-B0027 费前损益 -125
+  PASS  rnd#92 RND-B0027 扣费损益 -125
+  PASS  rnd#92 RND-B0027 余量 2
+  PASS  rnd#92 RND-B0027 扫描期数 20
+  PASS  rnd#93 redeem RND-B0077 r=10 > rem=6 → 409 整笔退回
+  PASS  rnd#93 超量退回后 RND-B0077 余量不变 6
+  PASS  rnd#94 subscribe RND-B0094
+  PASS  rnd#95 settle RND-P0095 nav=120
+  PASS  rnd#95 RND-P0095 本期总费与朴素参考模型一致 ref=68 api=68
+  PASS  rnd#95 回执总费 == 水位明细之和
+  PASS  rnd#96 redeem RND-TB0030 r=1 e=120 成功
+  PASS  rnd#96 RND-TB0030 累计费 2 == API {'numerator': 2, 'denominator': 1}
+  PASS  rnd#96 RND-TB0030 费前损益 15
+  PASS  rnd#96 RND-TB0030 扣费损益 13
+  PASS  rnd#96 RND-TB0030 余量 5
+  PASS  rnd#96 RND-TB0030 扫描期数 20
+  PASS  rnd#97 transfer RND-B0018 r=4 > rem=1 → 409 整笔退回
+  PASS  rnd#97 超量转让详情余量 1
+  PASS  rnd#97 超量转让退回后 RND-B0018 余量不变 1
+  PASS  rnd#98 转让同号同内容重送 RND-TR0045 取原回执
+  PASS  rnd#98 转让同号改报 RND-TR0045 → 409 transfer_value_conflict
+  PASS  rnd#98 redeem RND-TB0016 r=4 > rem=2 → 409 整笔退回
+  PASS  rnd#98 超量退回后 RND-TB0016 余量不变 2
+  PASS  rnd#99 transfer RND-B0031 r=7 > rem=1 → 409 整笔退回
+  PASS  rnd#99 超量转让详情余量 1
+  PASS  rnd#99 超量转让退回后 RND-B0031 余量不变 1
+  PASS  rnd#100 transfer RND-TB0090 r=9 > rem=3 → 409 整笔退回
+  PASS  rnd#100 超量转让详情余量 3
+  PASS  rnd#100 超量转让退回后 RND-TB0090 余量不变 3
+  PASS  rnd#101 同期同值重放 RND-P0039 取原回执
+  PASS  rnd#101 同期改报 RND-P0039 nav=122 → 409
+  PASS  rnd#101 transfer RND-B0077 r=12 > rem=6 → 409 整笔退回
+  PASS  rnd#101 超量转让详情余量 6
+  PASS  rnd#101 超量转让退回后 RND-B0077 余量不变 6
+  PASS  rnd#102 settle RND-P0102 nav=95
+  PASS  rnd#102 RND-P0102 本期总费与朴素参考模型一致 ref=0 api=0
+  PASS  rnd#102 回执总费 == 水位明细之和
+  PASS  rnd#103 subscribe RND-B0103
+  PASS  rnd#104 settle RND-P0104 nav=110
+  PASS  rnd#104 RND-P0104 本期总费与朴素参考模型一致 ref=0 api=0
+  PASS  rnd#104 回执总费 == 水位明细之和
+  PASS  rnd#105 redeem RND-TB0016 r=4 > rem=2 → 409 整笔退回
+  PASS  rnd#105 超量退回后 RND-TB0016 余量不变 2
+  PASS  rnd#106 redeem RND-B0088 r=1 e=130 成功
+  PASS  rnd#106 RND-B0088 累计费 0 == API {'numerator': 0, 'denominator': 1}
+  PASS  rnd#106 RND-B0088 费前损益 0
+  PASS  rnd#106 RND-B0088 扣费损益 0
+  PASS  rnd#106 RND-B0088 余量 17
+  PASS  rnd#106 RND-B0088 扫描期数 3
+  PASS  rnd#107 settle RND-P0107 nav=130
+  PASS  rnd#107 RND-P0107 本期总费与朴素参考模型一致 ref=28 api=28
+  PASS  rnd#107 回执总费 == 水位明细之和
+  PASS  rnd#108 settle RND-P0108 nav=95
+  PASS  rnd#108 RND-P0108 本期总费与朴素参考模型一致 ref=0 api=0
+  PASS  rnd#108 回执总费 == 水位明细之和
+  PASS  rnd#109 settle RND-P0109 nav=95
+  PASS  rnd#109 RND-P0109 本期总费与朴素参考模型一致 ref=0 api=0
+  PASS  rnd#109 回执总费 == 水位明细之和
+  PASS  rnd#110 transfer RND-B0008 r=6 > rem=5 → 409 整笔退回
+  PASS  rnd#110 超量转让详情余量 5
+  PASS  rnd#110 超量转让退回后 RND-B0008 余量不变 5
+  PASS  rnd#111 转让同号同内容重送 RND-TR0024 取原回执
+  PASS  rnd#111 转让同号改报 RND-TR0024 → 409 transfer_value_conflict
+  PASS  rnd#111 transfer RND-B0000 r=11 > rem=6 → 409 整笔退回
+  PASS  rnd#111 超量转让详情余量 6
+  PASS  rnd#111 超量转让退回后 RND-B0000 余量不变 6
+  PASS  rnd#112 transfer RND-B0027 r=7 > rem=2 → 409 整笔退回
+  PASS  rnd#112 超量转让详情余量 2
+  PASS  rnd#112 超量转让退回后 RND-B0027 余量不变 2
   PASS  rnd#113 settle RND-P0113 nav=100
   PASS  rnd#113 RND-P0113 本期总费与朴素参考模型一致 ref=0 api=0
   PASS  rnd#113 回执总费 == 水位明细之和
-  PASS  rnd#113 同期同值重放 RND-P0074 取原回执
-  PASS  rnd#113 同期改报 RND-P0074 nav=91 → 409
-  PASS  rnd#114 subscribe RND-B0114
-  PASS  rnd#115 settle RND-P0115 nav=110
-  PASS  rnd#115 RND-P0115 本期总费与朴素参考模型一致 ref=16 api=16
-  PASS  rnd#115 回执总费 == 水位明细之和
-  PASS  rnd#116 settle RND-P0116 nav=100
-  PASS  rnd#116 RND-P0116 本期总费与朴素参考模型一致 ref=0 api=0
-  PASS  rnd#116 回执总费 == 水位明细之和
-  PASS  rnd#117 redeem RND-B0102 r=18 > rem=13 → 409 整笔退回
-  PASS  rnd#117 超量退回后 RND-B0102 余量不变 13
-  PASS  rnd#118 redeem RND-B0105 r=3 > rem=1 → 409 整笔退回
-  PASS  rnd#118 超量退回后 RND-B0105 余量不变 1
-  PASS  rnd#119 redeem RND-B0068 r=6 > rem=5 → 409 整笔退回
-  PASS  rnd#119 超量退回后 RND-B0068 余量不变 5
-  PASS  rnd#120 settle RND-P0120 nav=95
-  PASS  rnd#120 RND-P0120 本期总费与朴素参考模型一致 ref=0 api=0
-  PASS  rnd#120 回执总费 == 水位明细之和
-  PASS  rnd#121 redeem RND-B0021 r=2 > rem=0 → 409 整笔退回
-  PASS  rnd#121 超量退回后 RND-B0021 余量不变 0
-  PASS  rnd#122 subscribe RND-B0122
-  PASS  rnd#123 redeem RND-B0095 r=19 > rem=13 → 409 整笔退回
-  PASS  rnd#123 超量退回后 RND-B0095 余量不变 13
-  PASS  rnd#124 subscribe RND-B0124
-  PASS  rnd#125 subscribe RND-B0125
-  PASS  rnd#125 同期同值重放 RND-P0074 取原回执
-  PASS  rnd#125 同期改报 RND-P0074 nav=95 → 409
-  PASS  rnd#126 settle RND-P0126 nav=100
-  PASS  rnd#126 RND-P0126 本期总费与朴素参考模型一致 ref=8 api=8
-  PASS  rnd#126 回执总费 == 水位明细之和
-  PASS  rnd#127 subscribe RND-B0127
-  PASS  rnd#128 subscribe RND-B0128
-  PASS  rnd#128 re-subscribe existing RND-B0125 → 409
-  PASS  rnd#129 settle RND-P0129 nav=100
-  PASS  rnd#129 RND-P0129 本期总费与朴素参考模型一致 ref=0 api=0
+  PASS  rnd#113 同期同值重放 RND-P0104 取原回执
+  PASS  rnd#113 同期改报 RND-P0104 nav=112 → 409
+  PASS  rnd#114 settle RND-P0114 nav=120
+  PASS  rnd#114 RND-P0114 本期总费与朴素参考模型一致 ref=0 api=0
+  PASS  rnd#114 回执总费 == 水位明细之和
+  PASS  rnd#115 redeem RND-TB0045 r=2 > rem=0 → 409 整笔退回
+  PASS  rnd#115 超量退回后 RND-TB0045 余量不变 0
+  PASS  rnd#116 transfer RND-TR0116 RND-B0034→RND-TB0116 1@120 成功
+  PASS  rnd#116 转让卖方归费 7 == API {'numerator': 7, 'denominator': 1}
+  PASS  rnd#116 转让卖方费前损益 25
+  PASS  rnd#116 转让卖方扣费损益 18
+  PASS  rnd#116 转让后卖方余量 1
+  PASS  rnd#116 买方成本=120、接续水位=130
+  PASS  rnd#116 转让份额守恒（总份额/水位聚合前后相等）
+  PASS  rnd#117 redeem RND-TB0082 r=4 > rem=1 → 409 整笔退回
+  PASS  rnd#117 超量退回后 RND-TB0082 余量不变 1
+  PASS  rnd#118 subscribe RND-B0118
+  PASS  rnd#119 subscribe RND-B0119
+  PASS  rnd#120 subscribe RND-B0120
+  PASS  rnd#121 redeem RND-B0118 r=13 e=120 成功
+  PASS  rnd#121 RND-B0118 累计费 0 == API {'numerator': 0, 'denominator': 1}
+  PASS  rnd#121 RND-B0118 费前损益 -130
+  PASS  rnd#121 RND-B0118 扣费损益 -130
+  PASS  rnd#121 RND-B0118 余量 6
+  PASS  rnd#121 RND-B0118 扫描期数 0
+  PASS  rnd#122 redeem RND-B0088 r=15 e=100 成功
+  PASS  rnd#122 RND-B0088 累计费 0 == API {'numerator': 0, 'denominator': 1}
+  PASS  rnd#122 RND-B0088 费前损益 -450
+  PASS  rnd#122 RND-B0088 扣费损益 -450
+  PASS  rnd#122 RND-B0088 余量 2
+  PASS  rnd#122 RND-B0088 扫描期数 8
+  PASS  rnd#123 redeem RND-B0118 r=6 e=110 成功
+  PASS  rnd#123 RND-B0118 累计费 0 == API {'numerator': 0, 'denominator': 1}
+  PASS  rnd#123 RND-B0118 费前损益 -120
+  PASS  rnd#123 RND-B0118 扣费损益 -120
+  PASS  rnd#123 RND-B0118 余量 0
+  PASS  rnd#123 RND-B0118 扫描期数 0
+  PASS  rnd#124 转让同号同内容重送 RND-TR0080 取原回执
+  PASS  rnd#124 转让同号改报 RND-TR0080 → 409 transfer_value_conflict
+  PASS  rnd#124 transfer RND-TR0124 RND-TB0016→RND-TB0124 2@100 成功
+  PASS  rnd#124 转让卖方归费 0 == API {'numerator': 0, 'denominator': 1}
+  PASS  rnd#124 转让卖方费前损益 10
+  PASS  rnd#124 转让卖方扣费损益 10
+  PASS  rnd#124 转让后卖方余量 0
+  PASS  rnd#124 买方成本=100、接续水位=130
+  PASS  rnd#124 转让份额守恒（总份额/水位聚合前后相等）
+  PASS  rnd#125 同期同值重放 RND-P0039 取原回执
+  PASS  rnd#125 同期改报 RND-P0039 nav=125 → 409
+  PASS  rnd#125 redeem RND-B0119 r=1 e=130 成功
+  PASS  rnd#125 RND-B0119 累计费 0 == API {'numerator': 0, 'denominator': 1}
+  PASS  rnd#125 RND-B0119 费前损益 20
+  PASS  rnd#125 RND-B0119 扣费损益 20
+  PASS  rnd#125 RND-B0119 余量 16
+  PASS  rnd#125 RND-B0119 扫描期数 0
+  PASS  rnd#126 redeem RND-B0008 r=6 > rem=5 → 409 整笔退回
+  PASS  rnd#126 超量退回后 RND-B0008 余量不变 5
+  PASS  rnd#127 transfer RND-TR0127 RND-B0019→RND-TB0127 11@100 成功
+  PASS  rnd#127 转让卖方归费 0 == API {'numerator': 0, 'denominator': 1}
+  PASS  rnd#127 转让卖方费前损益 -330
+  PASS  rnd#127 转让卖方扣费损益 -330
+  PASS  rnd#127 转让后卖方余量 8
+  PASS  rnd#127 买方成本=100、接续水位=130
+  PASS  rnd#127 转让份额守恒（总份额/水位聚合前后相等）
+  PASS  rnd#128 redeem RND-B0031 r=2 > rem=1 → 409 整笔退回
+  PASS  rnd#128 超量退回后 RND-B0031 余量不变 1
+  PASS  rnd#129 settle RND-P0129 nav=105
+  PASS  rnd#129 RND-P0129 本期总费与朴素参考模型一致 ref=16 api=16
   PASS  rnd#129 回执总费 == 水位明细之和
-  PASS  rnd#130 subscribe RND-B0130
+  PASS  rnd#130 redeem RND-B0103 r=12 > rem=9 → 409 整笔退回
+  PASS  rnd#130 超量退回后 RND-B0103 余量不变 9
   PASS  rnd#131 subscribe RND-B0131
-  PASS  rnd#132 redeem RND-B0105 r=4 > rem=1 → 409 整笔退回
-  PASS  rnd#132 超量退回后 RND-B0105 余量不变 1
+  PASS  rnd#131 re-subscribe existing RND-B0103 → 409
+  PASS  rnd#132 redeem RND-B0001 r=3 e=90 成功
+  PASS  rnd#132 RND-B0001 累计费 21 == API {'numerator': 21, 'denominator': 1}
+  PASS  rnd#132 RND-B0001 费前损益 -15
+  PASS  rnd#132 RND-B0001 扣费损益 -36
+  PASS  rnd#132 RND-B0001 余量 0
+  PASS  rnd#132 RND-B0001 扫描期数 38
   PASS  rnd#133 settle RND-P0133 nav=120
-  PASS  rnd#133 RND-P0133 本期总费与朴素参考模型一致 ref=180 api=180
+  PASS  rnd#133 RND-P0133 本期总费与朴素参考模型一致 ref=92 api=92
   PASS  rnd#133 回执总费 == 水位明细之和
   PASS  rnd#134 settle RND-P0134 nav=100
   PASS  rnd#134 RND-P0134 本期总费与朴素参考模型一致 ref=0 api=0
   PASS  rnd#134 回执总费 == 水位明细之和
-  PASS  rnd#135 settle RND-P0135 nav=130
-  PASS  rnd#135 RND-P0135 本期总费与朴素参考模型一致 ref=228 api=228
-  PASS  rnd#135 回执总费 == 水位明细之和
-  PASS  rnd#136 settle RND-P0136 nav=110
-  PASS  rnd#136 RND-P0136 本期总费与朴素参考模型一致 ref=0 api=0
-  PASS  rnd#136 回执总费 == 水位明细之和
-  PASS  rnd#137 同期同值重放 RND-P0090 取原回执
-  PASS  rnd#137 同期改报 RND-P0090 nav=101 → 409
-  PASS  rnd#137 redeem RND-B0007 r=2 > rem=1 → 409 整笔退回
-  PASS  rnd#137 超量退回后 RND-B0007 余量不变 1
-  PASS  rnd#138 subscribe RND-B0138
-  PASS  rnd#139 subscribe RND-B0139
-  PASS  rnd#140 settle RND-P0140 nav=95
-  PASS  rnd#140 RND-P0140 本期总费与朴素参考模型一致 ref=16 api=16
-  PASS  rnd#140 回执总费 == 水位明细之和
-  PASS  rnd#141 redeem RND-B0070 r=8 e=90 成功
-  PASS  rnd#141 RND-B0070 累计费 16 == API {'numerator': 16, 'denominator': 1}
-  PASS  rnd#141 RND-B0070 费前损益 -240
-  PASS  rnd#141 RND-B0070 扣费损益 -256
-  PASS  rnd#141 RND-B0070 余量 6
-  PASS  rnd#141 RND-B0070 扫描期数 23
+  PASS  rnd#135 subscribe RND-B0135
+  PASS  rnd#136 subscribe RND-B0136
+  PASS  rnd#136 re-subscribe existing RND-B0008 → 409
+  PASS  rnd#137 settle RND-P0137 nav=95
+  PASS  rnd#137 RND-P0137 本期总费与朴素参考模型一致 ref=9 api=9
+  PASS  rnd#137 回执总费 == 水位明细之和
+  PASS  rnd#137 同期同值重放 RND-P0108 取原回执
+  PASS  rnd#137 同期改报 RND-P0108 nav=100 → 409
+  PASS  rnd#137 转让同号同内容重送 RND-TR0016 取原回执
+  PASS  rnd#137 转让同号改报 RND-TR0016 → 409 transfer_value_conflict
+  PASS  rnd#138 settle RND-P0138 nav=110
+  PASS  rnd#138 RND-P0138 本期总费与朴素参考模型一致 ref=27 api=27
+  PASS  rnd#138 回执总费 == 水位明细之和
+  PASS  rnd#139 redeem RND-B0119 r=22 > rem=16 → 409 整笔退回
+  PASS  rnd#139 超量退回后 RND-B0119 余量不变 16
+  PASS  rnd#140 redeem RND-B0008 r=5 e=100 成功
+  PASS  rnd#140 RND-B0008 累计费 40 == API {'numerator': 40, 'denominator': 1}
+  PASS  rnd#140 RND-B0008 费前损益 50
+  PASS  rnd#140 RND-B0008 扣费损益 10
+  PASS  rnd#140 RND-B0008 余量 0
+  PASS  rnd#140 RND-B0008 扫描期数 39
+  PASS  rnd#141 settle RND-P0141 nav=100
+  PASS  rnd#141 RND-P0141 本期总费与朴素参考模型一致 ref=0 api=0
+  PASS  rnd#141 回执总费 == 水位明细之和
   PASS  rnd#142 settle RND-P0142 nav=100
-  PASS  rnd#142 RND-P0142 本期总费与朴素参考模型一致 ref=16 api=16
+  PASS  rnd#142 RND-P0142 本期总费与朴素参考模型一致 ref=0 api=0
   PASS  rnd#142 回执总费 == 水位明细之和
   PASS  rnd#143 subscribe RND-B0143
-  PASS  rnd#144 redeem RND-B0095 r=16 > rem=13 → 409 整笔退回
-  PASS  rnd#144 超量退回后 RND-B0095 余量不变 13
-  PASS  rnd#145 redeem RND-B0069 r=1 e=130 成功
-  PASS  rnd#145 RND-B0069 累计费 6 == API {'numerator': 6, 'denominator': 1}
-  PASS  rnd#145 RND-B0069 费前损益 30
-  PASS  rnd#145 RND-B0069 扣费损益 24
-  PASS  rnd#145 RND-B0069 余量 0
-  PASS  rnd#145 RND-B0069 扫描期数 24
-  PASS  rnd#146 redeem RND-B0001 r=2 > rem=0 → 409 整笔退回
-  PASS  rnd#146 超量退回后 RND-B0001 余量不变 0
-  PASS  rnd#147 settle RND-P0147 nav=120
-  PASS  rnd#147 RND-P0147 本期总费与朴素参考模型一致 ref=88 api=88
-  PASS  rnd#147 回执总费 == 水位明细之和
-  PASS  rnd#148 settle RND-P0148 nav=100
-  PASS  rnd#148 RND-P0148 本期总费与朴素参考模型一致 ref=0 api=0
-  PASS  rnd#148 回执总费 == 水位明细之和
+  PASS  rnd#144 redeem RND-B0143 r=19 > rem=15 → 409 整笔退回
+  PASS  rnd#144 超量退回后 RND-B0143 余量不变 15
+  PASS  rnd#145 transfer RND-B0031 r=7 > rem=1 → 409 整笔退回
+  PASS  rnd#145 超量转让详情余量 1
+  PASS  rnd#145 超量转让退回后 RND-B0031 余量不变 1
+  PASS  rnd#146 subscribe RND-B0146
+  PASS  rnd#147 transfer RND-B0051 r=15 > rem=14 → 409 整笔退回
+  PASS  rnd#147 超量转让详情余量 14
+  PASS  rnd#147 超量转让退回后 RND-B0051 余量不变 14
+  PASS  rnd#148 transfer RND-TB0016 r=4 > rem=0 → 409 整笔退回
+  PASS  rnd#148 超量转让详情余量 0
+  PASS  rnd#148 超量转让退回后 RND-TB0016 余量不变 0
   PASS  rnd#149 subscribe RND-B0149
-  PASS  rnd#149 同期同值重放 RND-P0018 取原回执
-  PASS  rnd#149 同期改报 RND-P0018 nav=112 → 409
-  PASS  rnd#150 subscribe RND-B0150
-  PASS  rnd#151 settle RND-P0151 nav=95
-  PASS  rnd#151 RND-P0151 本期总费与朴素参考模型一致 ref=0 api=0
+  PASS  rnd#149 re-subscribe existing RND-B0007 → 409
+  PASS  rnd#149 同期同值重放 RND-P0017 取原回执
+  PASS  rnd#149 同期改报 RND-P0017 nav=112 → 409
+  PASS  rnd#150 转让同号同内容重送 RND-TR0080 取原回执
+  PASS  rnd#150 转让同号改报 RND-TR0080 → 409 transfer_value_conflict
+  PASS  rnd#150 transfer RND-B0019 r=14 > rem=8 → 409 整笔退回
+  PASS  rnd#150 超量转让详情余量 8
+  PASS  rnd#150 超量转让退回后 RND-B0019 余量不变 8
+  PASS  rnd#151 settle RND-P0151 nav=100
+  PASS  rnd#151 RND-P0151 本期总费与朴素参考模型一致 ref=47 api=47
   PASS  rnd#151 回执总费 == 水位明细之和
-  PASS  rnd#152 redeem RND-B0125 r=2 e=120 成功
-  PASS  rnd#152 RND-B0125 累计费 8 == API {'numerator': 8, 'denominator': 1}
-  PASS  rnd#152 RND-B0125 费前损益 20
-  PASS  rnd#152 RND-B0125 扣费损益 12
-  PASS  rnd#152 RND-B0125 余量 14
-  PASS  rnd#152 RND-B0125 扫描期数 11
-  PASS  rnd#153 redeem RND-B0109 r=13 > rem=8 → 409 整笔退回
-  PASS  rnd#153 超量退回后 RND-B0109 余量不变 8
-  PASS  rnd#154 redeem RND-B0004 r=5 > rem=3 → 409 整笔退回
-  PASS  rnd#154 超量退回后 RND-B0004 余量不变 3
+  PASS  rnd#152 subscribe RND-B0152
+  PASS  rnd#152 re-subscribe existing RND-B0136 → 409
+  PASS  rnd#153 transfer RND-B0077 r=7 > rem=6 → 409 整笔退回
+  PASS  rnd#153 超量转让详情余量 6
+  PASS  rnd#153 超量转让退回后 RND-B0077 余量不变 6
+  PASS  rnd#154 subscribe RND-B0154
   PASS  rnd#155 subscribe RND-B0155
-  PASS  rnd#156 settle RND-P0156 nav=130
-  PASS  rnd#156 RND-P0156 本期总费与朴素参考模型一致 ref=180 api=180
-  PASS  rnd#156 回执总费 == 水位明细之和
-  PASS  rnd#157 redeem RND-B0143 r=5 > rem=4 → 409 整笔退回
-  PASS  rnd#157 超量退回后 RND-B0143 余量不变 4
-  PASS  rnd#158 redeem RND-B0128 r=19 > rem=14 → 409 整笔退回
-  PASS  rnd#158 超量退回后 RND-B0128 余量不变 14
-  PASS  rnd#159 redeem RND-B0039 r=7 e=130 成功
-  PASS  rnd#159 RND-B0039 累计费 0 == API {'numerator': 0, 'denominator': 1}
-  PASS  rnd#159 RND-B0039 费前损益 0
-  PASS  rnd#159 RND-B0039 扣费损益 0
-  PASS  rnd#159 RND-B0039 余量 2
-  PASS  rnd#159 RND-B0039 扫描期数 36
-  PASS  rnd#160 subscribe RND-B0160
-  PASS  rnd#161 同期同值重放 RND-P0136 取原回执
-  PASS  rnd#161 同期改报 RND-P0136 nav=112 → 409
-  PASS  rnd#161 redeem RND-B0125 r=2 e=130 成功
-  PASS  rnd#161 RND-B0125 累计费 8 == API {'numerator': 8, 'denominator': 1}
-  PASS  rnd#161 RND-B0125 费前损益 40
-  PASS  rnd#161 RND-B0125 扣费损益 32
-  PASS  rnd#161 RND-B0125 余量 12
-  PASS  rnd#161 RND-B0125 扫描期数 12
-  PASS  rnd#162 settle RND-P0162 nav=90
-  PASS  rnd#162 RND-P0162 本期总费与朴素参考模型一致 ref=0 api=0
-  PASS  rnd#162 回执总费 == 水位明细之和
-  PASS  rnd#163 redeem RND-B0130 r=10 e=130 成功
-  PASS  rnd#163 RND-B0130 累计费 40 == API {'numerator': 40, 'denominator': 1}
-  PASS  rnd#163 RND-B0130 费前损益 200
-  PASS  rnd#163 RND-B0130 扣费损益 160
-  PASS  rnd#163 RND-B0130 余量 7
-  PASS  rnd#163 RND-B0130 扫描期数 11
-  PASS  rnd#164 subscribe RND-B0164
-  PASS  rnd#164 re-subscribe existing RND-B0002 → 409
-  PASS  rnd#165 subscribe RND-B0165
-  PASS  rnd#166 settle RND-P0166 nav=105
-  PASS  rnd#166 RND-P0166 本期总费与朴素参考模型一致 ref=120 api=120
-  PASS  rnd#166 回执总费 == 水位明细之和
-  PASS  rnd#167 redeem RND-B0128 r=5 e=90 成功
-  PASS  rnd#167 RND-B0128 累计费 25 == API {'numerator': 25, 'denominator': 1}
-  PASS  rnd#167 RND-B0128 费前损益 -75
-  PASS  rnd#167 RND-B0128 扣费损益 -100
-  PASS  rnd#167 RND-B0128 余量 9
-  PASS  rnd#167 RND-B0128 扫描期数 13
-  PASS  rnd#168 settle RND-P0168 nav=100
-  PASS  rnd#168 RND-P0168 本期总费与朴素参考模型一致 ref=0 api=0
-  PASS  rnd#168 回执总费 == 水位明细之和
+  PASS  rnd#156 subscribe RND-B0156
+  PASS  rnd#157 redeem RND-B0031 r=7 > rem=1 → 409 整笔退回
+  PASS  rnd#157 超量退回后 RND-B0031 余量不变 1
+  PASS  rnd#158 subscribe RND-B0158
+  PASS  rnd#159 settle RND-P0159 nav=100
+  PASS  rnd#159 RND-P0159 本期总费与朴素参考模型一致 ref=2 api=2
+  PASS  rnd#159 回执总费 == 水位明细之和
+  PASS  rnd#160 settle RND-P0160 nav=100
+  PASS  rnd#160 RND-P0160 本期总费与朴素参考模型一致 ref=0 api=0
+  PASS  rnd#160 回执总费 == 水位明细之和
+  PASS  rnd#161 subscribe RND-B0161
+  PASS  rnd#161 同期同值重放 RND-P0108 取原回执
+  PASS  rnd#161 同期改报 RND-P0108 nav=96 → 409
+  PASS  rnd#162 redeem RND-TB0116 r=7 > rem=1 → 409 整笔退回
+  PASS  rnd#162 超量退回后 RND-TB0116 余量不变 1
+  PASS  rnd#163 转让同号同内容重送 RND-TR0016 取原回执
+  PASS  rnd#163 转让同号改报 RND-TR0016 → 409 transfer_value_conflict
+  PASS  rnd#163 redeem RND-B0031 r=3 > rem=1 → 409 整笔退回
+  PASS  rnd#163 超量退回后 RND-B0031 余量不变 1
+  PASS  rnd#164 settle RND-P0164 nav=105
+  PASS  rnd#164 RND-P0164 本期总费与朴素参考模型一致 ref=38 api=38
+  PASS  rnd#164 回执总费 == 水位明细之和
+  PASS  rnd#165 redeem RND-B0103 r=13 > rem=9 → 409 整笔退回
+  PASS  rnd#165 超量退回后 RND-B0103 余量不变 9
+  PASS  rnd#166 subscribe RND-B0166
+  PASS  rnd#167 subscribe RND-B0167
+  PASS  rnd#168 redeem RND-B0077 r=10 > rem=6 → 409 整笔退回
+  PASS  rnd#168 超量退回后 RND-B0077 余量不变 6
   PASS  rnd#169 subscribe RND-B0169
-  PASS  rnd#169 re-subscribe existing RND-B0164 → 409
-  PASS  rnd#170 settle RND-P0170 nav=120
-  PASS  rnd#170 RND-P0170 本期总费与朴素参考模型一致 ref=159 api=159
+  PASS  rnd#169 re-subscribe existing RND-TB0053 → 409
+  PASS  rnd#170 settle RND-P0170 nav=90
+  PASS  rnd#170 RND-P0170 本期总费与朴素参考模型一致 ref=0 api=0
   PASS  rnd#170 回执总费 == 水位明细之和
-  PASS  rnd#171 subscribe RND-B0171
-  PASS  rnd#172 redeem RND-B0001 r=1 > rem=0 → 409 整笔退回
-  PASS  rnd#172 超量退回后 RND-B0001 余量不变 0
+  PASS  rnd#171 settle RND-P0171 nav=130
+  PASS  rnd#171 RND-P0171 本期总费与朴素参考模型一致 ref=583 api=583
+  PASS  rnd#171 回执总费 == 水位明细之和
+  PASS  rnd#172 subscribe RND-B0172
   PASS  rnd#173 subscribe RND-B0173
-  PASS  rnd#173 同期同值重放 RND-P0018 取原回执
-  PASS  rnd#173 同期改报 RND-P0018 nav=111 → 409
-  PASS  rnd#174 subscribe RND-B0174
-  PASS  rnd#175 redeem RND-B0039 r=2 e=90 成功
-  PASS  rnd#175 RND-B0039 累计费 0 == API {'numerator': 0, 'denominator': 1}
-  PASS  rnd#175 RND-B0039 费前损益 -80
-  PASS  rnd#175 RND-B0039 扣费损益 -80
-  PASS  rnd#175 RND-B0039 余量 0
-  PASS  rnd#175 RND-B0039 扫描期数 40
-  PASS  rnd#176 redeem RND-B0105 r=6 > rem=1 → 409 整笔退回
-  PASS  rnd#176 超量退回后 RND-B0105 余量不变 1
+  PASS  rnd#173 同期同值重放 RND-P0061 取原回执
+  PASS  rnd#173 同期改报 RND-P0061 nav=95 → 409
+  PASS  rnd#174 transfer RND-B0169 r=13 > rem=11 → 409 整笔退回
+  PASS  rnd#174 超量转让详情余量 11
+  PASS  rnd#174 超量转让退回后 RND-B0169 余量不变 11
+  PASS  rnd#175 subscribe RND-B0175
+  PASS  rnd#175 re-subscribe existing RND-B0034 → 409
+  PASS  rnd#176 subscribe RND-B0176
+  PASS  rnd#176 转让同号同内容重送 RND-TR0090 取原回执
+  PASS  rnd#176 转让同号改报 RND-TR0090 → 409 transfer_value_conflict
   PASS  rnd#177 settle RND-P0177 nav=100
-  PASS  rnd#177 RND-P0177 本期总费与朴素参考模型一致 ref=0 api=0
+  PASS  rnd#177 RND-P0177 本期总费与朴素参考模型一致 ref=12 api=12
   PASS  rnd#177 回执总费 == 水位明细之和
-  PASS  rnd#178 subscribe RND-B0178
+  PASS  rnd#178 redeem RND-TB0127 r=13 > rem=11 → 409 整笔退回
+  PASS  rnd#178 超量退回后 RND-TB0127 余量不变 11
   PASS  rnd#179 subscribe RND-B0179
-  PASS  rnd#180 redeem RND-B0102 r=8 e=90 成功
-  PASS  rnd#180 RND-B0102 累计费 64 == API {'numerator': 64, 'denominator': 1}
-  PASS  rnd#180 RND-B0102 费前损益 0
-  PASS  rnd#180 RND-B0102 扣费损益 -64
-  PASS  rnd#180 RND-B0102 余量 5
-  PASS  rnd#180 RND-B0102 扫描期数 23
-  PASS  rnd#181 subscribe RND-B0181
+  PASS  rnd#180 redeem RND-B0088 r=3 > rem=2 → 409 整笔退回
+  PASS  rnd#180 超量退回后 RND-B0088 余量不变 2
+  PASS  rnd#181 settle RND-P0181 nav=95
+  PASS  rnd#181 RND-P0181 本期总费与朴素参考模型一致 ref=0 api=0
+  PASS  rnd#181 回执总费 == 水位明细之和
   PASS  rnd#182 subscribe RND-B0182
   PASS  rnd#183 subscribe RND-B0183
-  PASS  rnd#184 subscribe RND-B0184
-  PASS  rnd#185 settle RND-P0185 nav=110
-  PASS  rnd#185 RND-P0185 本期总费与朴素参考模型一致 ref=80 api=80
-  PASS  rnd#185 回执总费 == 水位明细之和
-  PASS  rnd#185 同期同值重放 RND-P0120 取原回执
-  PASS  rnd#185 同期改报 RND-P0120 nav=100 → 409
-  PASS  rnd#186 subscribe RND-B0186
-  PASS  rnd#187 subscribe RND-B0187
+  PASS  rnd#184 redeem RND-B0146 r=6 e=105 成功
+  PASS  rnd#184 RND-B0146 累计费 48 == API {'numerator': 48, 'denominator': 1}
+  PASS  rnd#184 RND-B0146 费前损益 90
+  PASS  rnd#184 RND-B0146 扣费损益 42
+  PASS  rnd#184 RND-B0146 余量 10
+  PASS  rnd#184 RND-B0146 扫描期数 8
+  PASS  rnd#185 subscribe RND-B0185
+  PASS  rnd#185 同期同值重放 RND-P0137 取原回执
+  PASS  rnd#185 同期改报 RND-P0137 nav=96 → 409
+  PASS  rnd#186 transfer RND-TR0186 RND-B0149→RND-TB0186 8@100 成功
+  PASS  rnd#186 转让卖方归费 56 == API {'numerator': 56, 'denominator': 1}
+  PASS  rnd#186 转让卖方费前损益 40
+  PASS  rnd#186 转让卖方扣费损益 -16
+  PASS  rnd#186 转让后卖方余量 7
+  PASS  rnd#186 买方成本=100、接续水位=130
+  PASS  rnd#186 转让份额守恒（总份额/水位聚合前后相等）
+  PASS  rnd#187 redeem RND-B0179 r=12 e=105 成功
+  PASS  rnd#187 RND-B0179 累计费 0 == API {'numerator': 0, 'denominator': 1}
+  PASS  rnd#187 RND-B0179 费前损益 0
+  PASS  rnd#187 RND-B0179 扣费损益 0
+  PASS  rnd#187 RND-B0179 余量 6
+  PASS  rnd#187 RND-B0179 扫描期数 1
   PASS  rnd#188 subscribe RND-B0188
-  PASS  rnd#189 settle RND-P0189 nav=95
-  PASS  rnd#189 RND-P0189 本期总费与朴素参考模型一致 ref=0 api=0
-  PASS  rnd#189 回执总费 == 水位明细之和
-  PASS  rnd#190 settle RND-P0190 nav=95
-  PASS  rnd#190 RND-P0190 本期总费与朴素参考模型一致 ref=0 api=0
-  PASS  rnd#190 回执总费 == 水位明细之和
-  PASS  rnd#191 redeem RND-B0174 r=18 e=130 成功
-  PASS  rnd#191 RND-B0174 累计费 0 == API {'numerator': 0, 'denominator': 1}
-  PASS  rnd#191 RND-B0174 费前损益 360
-  PASS  rnd#191 RND-B0174 扣费损益 360
-  PASS  rnd#191 RND-B0174 余量 0
-  PASS  rnd#191 RND-B0174 扫描期数 4
+  PASS  rnd#189 subscribe RND-B0189
+  PASS  rnd#189 转让同号同内容重送 RND-TR0127 取原回执
+  PASS  rnd#189 转让同号改报 RND-TR0127 → 409 transfer_value_conflict
+  PASS  rnd#190 subscribe RND-B0190
+  PASS  rnd#191 settle RND-P0191 nav=100
+  PASS  rnd#191 RND-P0191 本期总费与朴素参考模型一致 ref=61 api=61
+  PASS  rnd#191 回执总费 == 水位明细之和
   PASS  rnd#192 subscribe RND-B0192
-  PASS  rnd#193 settle RND-P0193 nav=95
-  PASS  rnd#193 RND-P0193 本期总费与朴素参考模型一致 ref=0 api=0
+  PASS  rnd#193 settle RND-P0193 nav=100
+  PASS  rnd#193 RND-P0193 本期总费与朴素参考模型一致 ref=34 api=34
   PASS  rnd#193 回执总费 == 水位明细之和
-  PASS  rnd#194 subscribe RND-B0194
-  PASS  rnd#194 re-subscribe existing RND-B0092 → 409
-  PASS  rnd#195 subscribe RND-B0195
-  PASS  rnd#196 settle RND-P0196 nav=120
-  PASS  rnd#196 RND-P0196 本期总费与朴素参考模型一致 ref=298 api=298
+  PASS  rnd#194 transfer RND-B0179 r=7 > rem=6 → 409 整笔退回
+  PASS  rnd#194 超量转让详情余量 6
+  PASS  rnd#194 超量转让退回后 RND-B0179 余量不变 6
+  PASS  rnd#195 settle RND-P0195 nav=100
+  PASS  rnd#195 RND-P0195 本期总费与朴素参考模型一致 ref=0 api=0
+  PASS  rnd#195 回执总费 == 水位明细之和
+  PASS  rnd#196 settle RND-P0196 nav=100
+  PASS  rnd#196 RND-P0196 本期总费与朴素参考模型一致 ref=0 api=0
   PASS  rnd#196 回执总费 == 水位明细之和
-  PASS  rnd#197 settle RND-P0197 nav=130
-  PASS  rnd#197 RND-P0197 本期总费与朴素参考模型一致 ref=382 api=382
-  PASS  rnd#197 回执总费 == 水位明细之和
-  PASS  rnd#197 同期同值重放 RND-P0106 取原回执
-  PASS  rnd#197 同期改报 RND-P0106 nav=122 → 409
-  PASS  rnd#198 redeem RND-B0095 r=4 e=105 成功
-  PASS  rnd#198 RND-B0095 累计费 28 == API {'numerator': 28, 'denominator': 1}
-  PASS  rnd#198 RND-B0095 费前损益 40
-  PASS  rnd#198 RND-B0095 扣费损益 12
-  PASS  rnd#198 RND-B0095 余量 9
-  PASS  rnd#198 RND-B0095 扫描期数 32
-  PASS  rnd#199 settle RND-P0199 nav=95
-  PASS  rnd#199 RND-P0199 本期总费与朴素参考模型一致 ref=0 api=0
-  PASS  rnd#199 回执总费 == 水位明细之和
-  PASS  rnd#200 settle RND-P0200 nav=90
-  PASS  rnd#200 RND-P0200 本期总费与朴素参考模型一致 ref=0 api=0
-  PASS  rnd#200 回执总费 == 水位明细之和
-  PASS  rnd#201 settle RND-P0201 nav=95
-  PASS  rnd#201 RND-P0201 本期总费与朴素参考模型一致 ref=0 api=0
-  PASS  rnd#201 回执总费 == 水位明细之和
+  PASS  rnd#197 同期同值重放 RND-P0102 取原回执
+  PASS  rnd#197 同期改报 RND-P0102 nav=97 → 409
+  PASS  rnd#197 redeem RND-TB0124 r=4 > rem=2 → 409 整笔退回
+  PASS  rnd#197 超量退回后 RND-TB0124 余量不变 2
+  PASS  rnd#198 redeem RND-B0034 r=2 > rem=1 → 409 整笔退回
+  PASS  rnd#198 超量退回后 RND-B0034 余量不变 1
+  PASS  rnd#199 redeem RND-B0088 r=6 > rem=2 → 409 整笔退回
+  PASS  rnd#199 超量退回后 RND-B0088 余量不变 2
+  PASS  rnd#200 redeem RND-B0189 r=5 > rem=2 → 409 整笔退回
+  PASS  rnd#200 超量退回后 RND-B0189 余量不变 2
+  PASS  rnd#201 subscribe RND-B0201
   PASS  rnd#202 subscribe RND-B0202
-  PASS  rnd#203 subscribe RND-B0203
-  PASS  rnd#204 redeem RND-B0080 r=21 > rem=16 → 409 整笔退回
-  PASS  rnd#204 超量退回后 RND-B0080 余量不变 16
-  PASS  rnd#205 subscribe RND-B0205
-  PASS  rnd#206 settle RND-P0206 nav=130
-  PASS  rnd#206 RND-P0206 本期总费与朴素参考模型一致 ref=190 api=190
-  PASS  rnd#206 回执总费 == 水位明细之和
-  PASS  rnd#207 settle RND-P0207 nav=120
+  PASS  rnd#202 转让同号同内容重送 RND-TR0124 取原回执
+  PASS  rnd#202 转让同号改报 RND-TR0124 → 409 transfer_value_conflict
+  PASS  rnd#203 transfer RND-TB0045 r=3 > rem=0 → 409 整笔退回
+  PASS  rnd#203 超量转让详情余量 0
+  PASS  rnd#203 超量转让退回后 RND-TB0045 余量不变 0
+  PASS  rnd#204 settle RND-P0204 nav=110
+  PASS  rnd#204 RND-P0204 本期总费与朴素参考模型一致 ref=248 api=248
+  PASS  rnd#204 回执总费 == 水位明细之和
+  PASS  rnd#205 settle RND-P0205 nav=130
+  PASS  rnd#205 RND-P0205 本期总费与朴素参考模型一致 ref=512 api=512
+  PASS  rnd#205 回执总费 == 水位明细之和
+  PASS  rnd#206 subscribe RND-B0206
+  PASS  rnd#207 settle RND-P0207 nav=95
   PASS  rnd#207 RND-P0207 本期总费与朴素参考模型一致 ref=0 api=0
   PASS  rnd#207 回执总费 == 水位明细之和
-  PASS  rnd#208 subscribe RND-B0208
-  PASS  rnd#209 subscribe RND-B0209
-  PASS  rnd#209 同期同值重放 RND-P0099 取原回执
-  PASS  rnd#209 同期改报 RND-P0099 nav=135 → 409
+  PASS  rnd#208 settle RND-P0208 nav=110
+  PASS  rnd#208 RND-P0208 本期总费与朴素参考模型一致 ref=5 api=5
+  PASS  rnd#208 回执总费 == 水位明细之和
+  PASS  rnd#209 同期同值重放 RND-P0043 取原回执
+  PASS  rnd#209 同期改报 RND-P0043 nav=112 → 409
+  PASS  rnd#209 redeem RND-B0031 r=2 > rem=1 → 409 整笔退回
+  PASS  rnd#209 超量退回后 RND-B0031 余量不变 1
   PASS  rnd#210 subscribe RND-B0210
-  PASS  rnd#211 subscribe RND-B0211
-  PASS  rnd#212 settle RND-P0212 nav=100
-  PASS  rnd#212 RND-P0212 本期总费与朴素参考模型一致 ref=55 api=55
-  PASS  rnd#212 回执总费 == 水位明细之和
-  PASS  rnd#213 subscribe RND-B0213
-  PASS  rnd#214 settle RND-P0214 nav=100
-  PASS  rnd#214 RND-P0214 本期总费与朴素参考模型一致 ref=34 api=34
-  PASS  rnd#214 回执总费 == 水位明细之和
-  PASS  rnd#215 redeem RND-B0164 r=10 e=120 成功
-  PASS  rnd#215 RND-B0164 累计费 70 == API {'numerator': 70, 'denominator': 1}
-  PASS  rnd#215 RND-B0164 费前损益 250
-  PASS  rnd#215 RND-B0164 扣费损益 180
-  PASS  rnd#215 RND-B0164 余量 5
-  PASS  rnd#215 RND-B0164 扫描期数 17
-  PASS  rnd#216 redeem RND-B0023 r=3 > rem=1 → 409 整笔退回
-  PASS  rnd#216 超量退回后 RND-B0023 余量不变 1
+  PASS  rnd#211 settle RND-P0211 nav=110
+  PASS  rnd#211 RND-P0211 本期总费与朴素参考模型一致 ref=0 api=0
+  PASS  rnd#211 回执总费 == 水位明细之和
+  PASS  rnd#212 subscribe RND-B0212
+  PASS  rnd#213 settle RND-P0213 nav=100
+  PASS  rnd#213 RND-P0213 本期总费与朴素参考模型一致 ref=6 api=6
+  PASS  rnd#213 回执总费 == 水位明细之和
+  PASS  rnd#214 redeem RND-TB0124 r=4 > rem=2 → 409 整笔退回
+  PASS  rnd#214 超量退回后 RND-TB0124 余量不变 2
+  PASS  rnd#215 转让同号同内容重送 RND-TR0186 取原回执
+  PASS  rnd#215 转让同号改报 RND-TR0186 → 409 transfer_value_conflict
+  PASS  rnd#215 redeem RND-B0025 r=1 e=100 成功
+  PASS  rnd#215 RND-B0025 累计费 7 == API {'numerator': 7, 'denominator': 1}
+  PASS  rnd#215 RND-B0025 费前损益 5
+  PASS  rnd#215 RND-B0025 扣费损益 -2
+  PASS  rnd#215 RND-B0025 余量 3
+  PASS  rnd#215 RND-B0025 扫描期数 54
+  PASS  rnd#216 transfer RND-B0185 r=5 > rem=2 → 409 整笔退回
+  PASS  rnd#216 超量转让详情余量 2
+  PASS  rnd#216 超量转让退回后 RND-B0185 余量不变 2
   PASS  rnd#217 subscribe RND-B0217
-  PASS  rnd#218 redeem RND-B0202 r=8 e=105 成功
-  PASS  rnd#218 RND-B0202 累计费 64 == API {'numerator': 64, 'denominator': 1}
-  PASS  rnd#218 RND-B0202 费前损益 120
-  PASS  rnd#218 RND-B0202 扣费损益 56
-  PASS  rnd#218 RND-B0202 余量 10
-  PASS  rnd#218 RND-B0202 扫描期数 4
-  PASS  rnd#219 settle RND-P0219 nav=100
-  PASS  rnd#219 RND-P0219 本期总费与朴素参考模型一致 ref=16 api=16
-  PASS  rnd#219 回执总费 == 水位明细之和
-  PASS  rnd#220 subscribe RND-B0220
-  PASS  rnd#221 settle RND-P0221 nav=105
-  PASS  rnd#221 RND-P0221 本期总费与朴素参考模型一致 ref=75 api=75
-  PASS  rnd#221 回执总费 == 水位明细之和
-  PASS  rnd#221 同期同值重放 RND-P0207 取原回执
-  PASS  rnd#221 同期改报 RND-P0207 nav=121 → 409
-  PASS  rnd#222 subscribe RND-B0222
-  PASS  rnd#223 subscribe RND-B0223
-  PASS  rnd#224 redeem RND-B0139 r=7 e=95 成功
-  PASS  rnd#224 RND-B0139 累计费 56 == API {'numerator': 56, 'denominator': 1}
-  PASS  rnd#224 RND-B0139 费前损益 35
-  PASS  rnd#224 RND-B0139 扣费损益 -21
-  PASS  rnd#224 RND-B0139 余量 9
-  PASS  rnd#224 RND-B0139 扫描期数 26
-  PASS  rnd#225 subscribe RND-B0225
-  PASS  rnd#226 settle RND-P0226 nav=110
-  PASS  rnd#226 RND-P0226 本期总费与朴素参考模型一致 ref=111 api=111
-  PASS  rnd#226 回执总费 == 水位明细之和
-  PASS  rnd#227 settle RND-P0227 nav=130
-  PASS  rnd#227 RND-P0227 本期总费与朴素参考模型一致 ref=462 api=462
-  PASS  rnd#227 回执总费 == 水位明细之和
-  PASS  rnd#228 subscribe RND-B0228
-  PASS  rnd#229 settle RND-P0229 nav=95
-  PASS  rnd#229 RND-P0229 本期总费与朴素参考模型一致 ref=0 api=0
-  PASS  rnd#229 回执总费 == 水位明细之和
-  PASS  rnd#230 settle RND-P0230 nav=110
-  PASS  rnd#230 RND-P0230 本期总费与朴素参考模型一致 ref=5 api=5
-  PASS  rnd#230 回执总费 == 水位明细之和
-  PASS  rnd#231 redeem RND-B0095 r=7 e=95 成功
-  PASS  rnd#231 RND-B0095 累计费 49 == API {'numerator': 49, 'denominator': 1}
-  PASS  rnd#231 RND-B0095 费前损益 0
-  PASS  rnd#231 RND-B0095 扣费损益 -49
-  PASS  rnd#231 RND-B0095 余量 2
-  PASS  rnd#231 RND-B0095 扫描期数 45
-  PASS  rnd#232 subscribe RND-B0232
-  PASS  rnd#233 subscribe RND-B0233
-  PASS  rnd#233 同期同值重放 RND-P0012 取原回执
-  PASS  rnd#233 同期改报 RND-P0012 nav=115 → 409
-  PASS  rnd#234 redeem RND-B0004 r=1 e=120 成功
-  PASS  rnd#234 RND-B0004 累计费 4 == API {'numerator': 4, 'denominator': 1}
-  PASS  rnd#234 RND-B0004 费前损益 10
-  PASS  rnd#234 RND-B0004 扣费损益 6
-  PASS  rnd#234 RND-B0004 余量 2
-  PASS  rnd#234 RND-B0004 扫描期数 74
-  PASS  rnd#235 subscribe RND-B0235
-  PASS  rnd#236 settle RND-P0236 nav=95
-  PASS  rnd#236 RND-P0236 本期总费与朴素参考模型一致 ref=11 api=11
-  PASS  rnd#236 回执总费 == 水位明细之和
-  PASS  rnd#237 subscribe RND-B0237
-  PASS  rnd#238 subscribe RND-B0238
-  PASS  rnd#238 re-subscribe existing RND-B0165 → 409
-  PASS  rnd#239 settle RND-P0239 nav=90
-  PASS  rnd#239 RND-P0239 本期总费与朴素参考模型一致 ref=0 api=0
-  PASS  rnd#239 回执总费 == 水位明细之和
-  PASS  rnd#240 redeem RND-B0102 r=10 > rem=5 → 409 整笔退回
-  PASS  rnd#240 超量退回后 RND-B0102 余量不变 5
-  PASS  rnd#241 redeem RND-B0020 r=10 > rem=5 → 409 整笔退回
-  PASS  rnd#241 超量退回后 RND-B0020 余量不变 5
-  PASS  rnd#242 settle RND-P0242 nav=130
-  PASS  rnd#242 RND-P0242 本期总费与朴素参考模型一致 ref=136 api=136
+  PASS  rnd#218 transfer RND-TB0116 r=4 > rem=1 → 409 整笔退回
+  PASS  rnd#218 超量转让详情余量 1
+  PASS  rnd#218 超量转让退回后 RND-TB0116 余量不变 1
+  PASS  rnd#219 subscribe RND-B0219
+  PASS  rnd#220 redeem RND-B0202 r=8 > rem=7 → 409 整笔退回
+  PASS  rnd#220 超量退回后 RND-B0202 余量不变 7
+  PASS  rnd#221 subscribe RND-B0221
+  PASS  rnd#221 同期同值重放 RND-P0073 取原回执
+  PASS  rnd#221 同期改报 RND-P0073 nav=135 → 409
+  PASS  rnd#222 settle RND-P0222 nav=95
+  PASS  rnd#222 RND-P0222 本期总费与朴素参考模型一致 ref=0 api=0
+  PASS  rnd#222 回执总费 == 水位明细之和
+  PASS  rnd#223 transfer RND-TR0223 RND-TB0090→RND-TB0223 3@110 成功
+  PASS  rnd#223 转让卖方归费 0 == API {'numerator': 0, 'denominator': 1}
+  PASS  rnd#223 转让卖方费前损益 30
+  PASS  rnd#223 转让卖方扣费损益 30
+  PASS  rnd#223 转让后卖方余量 0
+  PASS  rnd#223 买方成本=110、接续水位=130
+  PASS  rnd#223 转让份额守恒（总份额/水位聚合前后相等）
+  PASS  rnd#224 subscribe RND-B0224
+  PASS  rnd#225 settle RND-P0225 nav=90
+  PASS  rnd#225 RND-P0225 本期总费与朴素参考模型一致 ref=0 api=0
+  PASS  rnd#225 回执总费 == 水位明细之和
+  PASS  rnd#226 transfer RND-B0143 r=19 > rem=15 → 409 整笔退回
+  PASS  rnd#226 超量转让详情余量 15
+  PASS  rnd#226 超量转让退回后 RND-B0143 余量不变 15
+  PASS  rnd#227 redeem RND-B0161 r=12 > rem=7 → 409 整笔退回
+  PASS  rnd#227 超量退回后 RND-B0161 余量不变 7
+  PASS  rnd#228 转让同号同内容重送 RND-TR0124 取原回执
+  PASS  rnd#228 转让同号改报 RND-TR0124 → 409 transfer_value_conflict
+  PASS  rnd#228 transfer RND-B0202 r=11 > rem=7 → 409 整笔退回
+  PASS  rnd#228 超量转让详情余量 7
+  PASS  rnd#228 超量转让退回后 RND-B0202 余量不变 7
+  PASS  rnd#229 redeem RND-TB0030 r=5 e=110 成功
+  PASS  rnd#229 RND-TB0030 累计费 10 == API {'numerator': 10, 'denominator': 1}
+  PASS  rnd#229 RND-TB0030 费前损益 25
+  PASS  rnd#229 RND-TB0030 扣费损益 15
+  PASS  rnd#229 RND-TB0030 余量 0
+  PASS  rnd#229 RND-TB0030 扫描期数 54
+  PASS  rnd#230 redeem RND-B0190 r=6 e=100 成功
+  PASS  rnd#230 RND-B0190 累计费 42 == API {'numerator': 42, 'denominator': 1}
+  PASS  rnd#230 RND-B0190 费前损益 30
+  PASS  rnd#230 RND-B0190 扣费损益 -12
+  PASS  rnd#230 RND-B0190 余量 13
+  PASS  rnd#230 RND-B0190 扫描期数 12
+  PASS  rnd#231 subscribe RND-B0231
+  PASS  rnd#232 settle RND-P0232 nav=100
+  PASS  rnd#232 RND-P0232 本期总费与朴素参考模型一致 ref=13 api=13
+  PASS  rnd#232 回执总费 == 水位明细之和
+  PASS  rnd#233 同期同值重放 RND-P0181 取原回执
+  PASS  rnd#233 同期改报 RND-P0181 nav=96 → 409
+  PASS  rnd#233 transfer RND-B0152 r=11 > rem=6 → 409 整笔退回
+  PASS  rnd#233 超量转让详情余量 6
+  PASS  rnd#233 超量转让退回后 RND-B0152 余量不变 6
+  PASS  rnd#234 redeem RND-TB0024 r=10 > rem=5 → 409 整笔退回
+  PASS  rnd#234 超量退回后 RND-TB0024 余量不变 5
+  PASS  rnd#235 redeem RND-B0156 r=2 e=90 成功
+  PASS  rnd#235 RND-B0156 累计费 8 == API {'numerator': 8, 'denominator': 1}
+  PASS  rnd#235 RND-B0156 费前损益 -40
+  PASS  rnd#235 RND-B0156 扣费损益 -48
+  PASS  rnd#235 RND-B0156 余量 5
+  PASS  rnd#235 RND-B0156 扫描期数 20
+  PASS  rnd#236 subscribe RND-B0236
+  PASS  rnd#237 settle RND-P0237 nav=95
+  PASS  rnd#237 RND-P0237 本期总费与朴素参考模型一致 ref=7 api=7
+  PASS  rnd#237 回执总费 == 水位明细之和
+  PASS  rnd#238 redeem RND-B0046 r=2 e=90 成功
+  PASS  rnd#238 RND-B0046 累计费 8 == API {'numerator': 8, 'denominator': 1}
+  PASS  rnd#238 RND-B0046 费前损益 -40
+  PASS  rnd#238 RND-B0046 扣费损益 -48
+  PASS  rnd#238 RND-B0046 余量 16
+  PASS  rnd#238 RND-B0046 扫描期数 51
+  PASS  rnd#239 subscribe RND-B0239
+  PASS  rnd#240 redeem RND-B0046 r=18 > rem=16 → 409 整笔退回
+  PASS  rnd#240 超量退回后 RND-B0046 余量不变 16
+  PASS  rnd#241 转让同号同内容重送 RND-TR0048 取原回执
+  PASS  rnd#241 转让同号改报 RND-TR0048 → 409 transfer_value_conflict
+  PASS  rnd#241 redeem RND-B0176 r=8 > rem=4 → 409 整笔退回
+  PASS  rnd#241 超量退回后 RND-B0176 余量不变 4
+  PASS  rnd#242 settle RND-P0242 nav=100
+  PASS  rnd#242 RND-P0242 本期总费与朴素参考模型一致 ref=7 api=7
   PASS  rnd#242 回执总费 == 水位明细之和
-  PASS  rnd#243 redeem RND-B0004 r=1 e=105 成功
-  PASS  rnd#243 RND-B0004 累计费 4 == API {'numerator': 4, 'denominator': 1}
-  PASS  rnd#243 RND-B0004 费前损益 -5
-  PASS  rnd#243 RND-B0004 扣费损益 -9
-  PASS  rnd#243 RND-B0004 余量 1
-  PASS  rnd#243 RND-B0004 扫描期数 77
-  PASS  rnd#244 subscribe RND-B0244
-  PASS  rnd#244 re-subscribe existing RND-B0032 → 409
-  PASS  rnd#245 同期同值重放 RND-P0076 取原回执
-  PASS  rnd#245 同期改报 RND-P0076 nav=107 → 409
-  PASS  rnd#245 redeem RND-B0202 r=5 e=110 成功
-  PASS  rnd#245 RND-B0202 累计费 40 == API {'numerator': 40, 'denominator': 1}
-  PASS  rnd#245 RND-B0202 费前损益 100
-  PASS  rnd#245 RND-B0202 扣费损益 60
-  PASS  rnd#245 RND-B0202 余量 5
-  PASS  rnd#245 RND-B0202 扫描期数 13
-  PASS  rnd#246 subscribe RND-B0246
-  PASS  rnd#247 settle RND-P0247 nav=90
-  PASS  rnd#247 RND-P0247 本期总费与朴素参考模型一致 ref=0 api=0
-  PASS  rnd#247 回执总费 == 水位明细之和
-  PASS  rnd#248 redeem RND-B0128 r=12 > rem=9 → 409 整笔退回
-  PASS  rnd#248 超量退回后 RND-B0128 余量不变 9
-  PASS  rnd#249 settle RND-P0249 nav=110
-  PASS  rnd#249 RND-P0249 本期总费与朴素参考模型一致 ref=1 api=1
-  PASS  rnd#249 回执总费 == 水位明细之和
-  PASS  rnd#250 redeem RND-B0093 r=6 > rem=1 → 409 整笔退回
-  PASS  rnd#250 超量退回后 RND-B0093 余量不变 1
-  PASS  rnd#251 settle RND-P0251 nav=130
-  PASS  rnd#251 RND-P0251 本期总费与朴素参考模型一致 ref=56 api=56
-  PASS  rnd#251 回执总费 == 水位明细之和
-  PASS  rnd#252 settle RND-P0252 nav=130
-  PASS  rnd#252 RND-P0252 本期总费与朴素参考模型一致 ref=0 api=0
-  PASS  rnd#252 回执总费 == 水位明细之和
-  PASS  rnd#253 settle RND-P0253 nav=95
-  PASS  rnd#253 RND-P0253 本期总费与朴素参考模型一致 ref=0 api=0
-  PASS  rnd#253 回执总费 == 水位明细之和
-  PASS  rnd#254 subscribe RND-B0254
-  PASS  rnd#255 redeem RND-B0052 r=4 e=120 成功
-  PASS  rnd#255 RND-B0052 累计费 16 == API {'numerator': 16, 'denominator': 1}
-  PASS  rnd#255 RND-B0052 费前损益 40
-  PASS  rnd#255 RND-B0052 扣费损益 24
-  PASS  rnd#255 RND-B0052 余量 0
-  PASS  rnd#255 RND-B0052 扫描期数 64
-  PASS  rnd#256 subscribe RND-B0256
+  PASS  rnd#243 redeem RND-B0231 r=7 e=100 成功
+  PASS  rnd#243 RND-B0231 累计费 7 == API {'numerator': 7, 'denominator': 1}
+  PASS  rnd#243 RND-B0231 费前损益 35
+  PASS  rnd#243 RND-B0231 扣费损益 28
+  PASS  rnd#243 RND-B0231 余量 6
+  PASS  rnd#243 RND-B0231 扫描期数 3
+  PASS  rnd#244 redeem RND-B0001 r=6 > rem=0 → 409 整笔退回
+  PASS  rnd#244 超量退回后 RND-B0001 余量不变 0
+  PASS  rnd#245 同期同值重放 RND-P0058 取原回执
+  PASS  rnd#245 同期改报 RND-P0058 nav=105 → 409
+  PASS  rnd#245 redeem RND-B0239 r=20 > rem=18 → 409 整笔退回
+  PASS  rnd#245 超量退回后 RND-B0239 余量不变 18
+  PASS  rnd#246 settle RND-P0246 nav=100
+  PASS  rnd#246 RND-P0246 本期总费与朴素参考模型一致 ref=0 api=0
+  PASS  rnd#246 回执总费 == 水位明细之和
+  PASS  rnd#247 subscribe RND-B0247
+  PASS  rnd#248 settle RND-P0248 nav=120
+  PASS  rnd#248 RND-P0248 本期总费与朴素参考模型一致 ref=207 api=207
+  PASS  rnd#248 回执总费 == 水位明细之和
+  PASS  rnd#249 redeem RND-B0189 r=7 > rem=2 → 409 整笔退回
+  PASS  rnd#249 超量退回后 RND-B0189 余量不变 2
+  PASS  rnd#250 redeem RND-B0158 r=15 > rem=14 → 409 整笔退回
+  PASS  rnd#250 超量退回后 RND-B0158 余量不变 14
+  PASS  rnd#251 转让买方批号 RND-TB0124 已占用 → 409 batch_exists
+  PASS  rnd#252 转让买方批号 RND-B0146 已占用 → 409 batch_exists
+  PASS  rnd#253 redeem RND-B0136 r=2 e=90 成功
+  PASS  rnd#253 RND-B0136 累计费 16 == API {'numerator': 16, 'denominator': 1}
+  PASS  rnd#253 RND-B0136 费前损益 0
+  PASS  rnd#253 RND-B0136 扣费损益 -16
+  PASS  rnd#253 RND-B0136 余量 7
+  PASS  rnd#253 RND-B0136 扫描期数 29
+  PASS  rnd#254 转让同号同内容重送 RND-TR0116 取原回执
+  PASS  rnd#254 转让同号改报 RND-TR0116 → 409 transfer_value_conflict
+  PASS  rnd#254 redeem RND-B0000 r=7 > rem=6 → 409 整笔退回
+  PASS  rnd#254 超量退回后 RND-B0000 余量不变 6
+  PASS  rnd#255 subscribe RND-B0255
+  PASS  rnd#256 redeem RND-B0158 r=20 > rem=14 → 409 整笔退回
+  PASS  rnd#256 超量退回后 RND-B0158 余量不变 14
   PASS  rnd#257 subscribe RND-B0257
-  PASS  rnd#257 同期同值重放 RND-P0133 取原回执
-  PASS  rnd#257 同期改报 RND-P0133 nav=125 → 409
-  PASS  rnd#258 redeem RND-B0139 r=12 > rem=9 → 409 整笔退回
-  PASS  rnd#258 超量退回后 RND-B0139 余量不变 9
-  PASS  rnd#259 settle RND-P0259 nav=120
-  PASS  rnd#259 RND-P0259 本期总费与朴素参考模型一致 ref=157 api=157
-  PASS  rnd#259 回执总费 == 水位明细之和
+  PASS  rnd#257 re-subscribe existing RND-B0255 → 409
+  PASS  rnd#257 同期同值重放 RND-P0026 取原回执
+  PASS  rnd#257 同期改报 RND-P0026 nav=107 → 409
+  PASS  rnd#258 subscribe RND-B0258
+  PASS  rnd#259 redeem RND-B0034 r=1 e=110 成功
+  PASS  rnd#259 RND-B0034 累计费 7 == API {'numerator': 7, 'denominator': 1}
+  PASS  rnd#259 RND-B0034 费前损益 15
+  PASS  rnd#259 RND-B0034 扣费损益 8
+  PASS  rnd#259 RND-B0034 余量 0
+  PASS  rnd#259 RND-B0034 扫描期数 57
+  PASS  rnd#260 redeem RND-B0217 r=10 e=90 成功
+  PASS  rnd#260 RND-B0217 累计费 0 == API {'numerator': 0, 'denominator': 1}
+  PASS  rnd#260 RND-B0217 费前损益 -300
+  PASS  rnd#260 RND-B0217 扣费损益 -300
+  PASS  rnd#260 RND-B0217 余量 2
+  PASS  rnd#260 RND-B0217 扫描期数 7
+  PASS  rnd#261 subscribe RND-B0261
+  PASS  rnd#262 redeem RND-B0029 r=7 > rem=3 → 409 整笔退回
+  PASS  rnd#262 超量退回后 RND-B0029 余量不变 3
+  PASS  rnd#263 subscribe RND-B0263
+  PASS  rnd#263 re-subscribe existing RND-TB0082 → 409
+  PASS  rnd#264 redeem RND-TB0090 r=1 > rem=0 → 409 整笔退回
+  PASS  rnd#264 超量退回后 RND-TB0090 余量不变 0
+  PASS  rnd#265 redeem RND-B0179 r=7 > rem=6 → 409 整笔退回
+  PASS  rnd#265 超量退回后 RND-B0179 余量不变 6
+  PASS  rnd#266 settle RND-P0266 nav=100
+  PASS  rnd#266 RND-P0266 本期总费与朴素参考模型一致 ref=7 api=7
+  PASS  rnd#266 回执总费 == 水位明细之和
+  PASS  rnd#267 转让同号同内容重送 RND-TR0024 取原回执
+  PASS  rnd#267 转让同号改报 RND-TR0024 → 409 transfer_value_conflict
+  PASS  rnd#267 redeem RND-B0018 r=1 e=120 成功
+  PASS  rnd#267 RND-B0018 累计费 7 == API {'numerator': 7, 'denominator': 1}
+  PASS  rnd#267 RND-B0018 费前损益 25
+  PASS  rnd#267 RND-B0018 扣费损益 18
+  PASS  rnd#267 RND-B0018 余量 0
+  PASS  rnd#267 RND-B0018 扫描期数 62
+  PASS  rnd#268 redeem RND-B0247 r=4 e=105 成功
+  PASS  rnd#268 RND-B0247 累计费 0 == API {'numerator': 0, 'denominator': 1}
+  PASS  rnd#268 RND-B0247 费前损益 -100
+  PASS  rnd#268 RND-B0247 扣费损益 -100
+  PASS  rnd#268 RND-B0247 余量 3
+  PASS  rnd#268 RND-B0247 扫描期数 2
+  PASS  rnd#269 同期同值重放 RND-P0213 取原回执
+  PASS  rnd#269 同期改报 RND-P0213 nav=101 → 409
+  PASS  rnd#269 redeem RND-B0182 r=20 > rem=18 → 409 整笔退回
+  PASS  rnd#269 超量退回后 RND-B0182 余量不变 18
+  PASS  rnd#270 subscribe RND-B0270
+  PASS  rnd#271 transfer RND-B0119 r=22 > rem=16 → 409 整笔退回
+  PASS  rnd#271 超量转让详情余量 16
+  PASS  rnd#271 超量转让退回后 RND-B0119 余量不变 16
+  PASS  rnd#272 subscribe RND-B0272
+  PASS  rnd#273 transfer RND-B0025 r=8 > rem=3 → 409 整笔退回
+  PASS  rnd#273 超量转让详情余量 3
+  PASS  rnd#273 超量转让退回后 RND-B0025 余量不变 3
+  PASS  rnd#274 redeem RND-B0217 r=2 e=95 成功
+  PASS  rnd#274 RND-B0217 累计费 0 == API {'numerator': 0, 'denominator': 1}
+  PASS  rnd#274 RND-B0217 费前损益 -50
+  PASS  rnd#274 RND-B0217 扣费损益 -50
+  PASS  rnd#274 RND-B0217 余量 0
+  PASS  rnd#274 RND-B0217 扫描期数 8
+  PASS  rnd#275 redeem RND-B0255 r=16 e=100 成功
+  PASS  rnd#275 RND-B0255 累计费 0 == API {'numerator': 0, 'denominator': 1}
+  PASS  rnd#275 RND-B0255 费前损益 -160
+  PASS  rnd#275 RND-B0255 扣费损益 -160
+  PASS  rnd#275 RND-B0255 余量 1
+  PASS  rnd#275 RND-B0255 扫描期数 1
+  PASS  rnd#276 subscribe RND-B0276
+  PASS  rnd#277 subscribe RND-B0277
+  PASS  rnd#278 subscribe RND-B0278
+  PASS  rnd#279 redeem RND-B0221 r=6 e=100 成功
+  PASS  rnd#279 RND-B0221 累计费 18 == API {'numerator': 18, 'denominator': 1}
+  PASS  rnd#279 RND-B0221 费前损益 -30
+  PASS  rnd#279 RND-B0221 扣费损益 -48
+  PASS  rnd#279 RND-B0221 余量 4
+  PASS  rnd#279 RND-B0221 扫描期数 8
+  PASS  rnd#280 转让同号同内容重送 RND-TR0016 取原回执
+  PASS  rnd#280 转让同号改报 RND-TR0016 → 409 transfer_value_conflict
+  PASS  rnd#280 redeem RND-B0179 r=2 e=90 成功
+  PASS  rnd#280 RND-B0179 累计费 10 == API {'numerator': 10, 'denominator': 1}
+  PASS  rnd#280 RND-B0179 费前损益 -30
+  PASS  rnd#280 RND-B0179 扣费损益 -40
+  PASS  rnd#280 RND-B0179 余量 4
+  PASS  rnd#280 RND-B0179 扫描期数 19
+  PASS  rnd#281 settle RND-P0281 nav=90
+  PASS  rnd#281 RND-P0281 本期总费与朴素参考模型一致 ref=0 api=0
+  PASS  rnd#281 回执总费 == 水位明细之和
+  PASS  rnd#281 同期同值重放 RND-P0064 取原回执
+  PASS  rnd#281 同期改报 RND-P0064 nav=131 → 409
+  PASS  rnd#282 settle RND-P0282 nav=105
+  PASS  rnd#282 RND-P0282 本期总费与朴素参考模型一致 ref=88 api=88
+  PASS  rnd#282 回执总费 == 水位明细之和
+  PASS  rnd#283 transfer RND-TR0283 RND-B0169→RND-TB0283 11@100 成功
+  PASS  rnd#283 转让卖方归费 0 == API {'numerator': 0, 'denominator': 1}
+  PASS  rnd#283 转让卖方费前损益 -330
+  PASS  rnd#283 转让卖方扣费损益 -330
+  PASS  rnd#283 转让后卖方余量 0
+  PASS  rnd#283 买方成本=100、接续水位=130
+  PASS  rnd#283 转让份额守恒（总份额/水位聚合前后相等）
+  PASS  rnd#284 settle RND-P0284 nav=110
+  PASS  rnd#284 RND-P0284 本期总费与朴素参考模型一致 ref=68 api=68
+  PASS  rnd#284 回执总费 == 水位明细之和
+  PASS  rnd#285 subscribe RND-B0285
+  PASS  rnd#286 redeem RND-B0131 r=2 e=110 成功
+  PASS  rnd#286 RND-B0131 累计费 8 == API {'numerator': 8, 'denominator': 1}
+  PASS  rnd#286 RND-B0131 费前损益 0
+  PASS  rnd#286 RND-B0131 扣费损益 -8
+  PASS  rnd#286 RND-B0131 余量 16
+  PASS  rnd#286 RND-B0131 扫描期数 35
+  PASS  rnd#287 subscribe RND-B0287
+  PASS  rnd#287 re-subscribe existing RND-B0255 → 409
+  PASS  rnd#288 redeem RND-B0224 r=4 > rem=1 → 409 整笔退回
+  PASS  rnd#288 超量退回后 RND-B0224 余量不变 1
+  PASS  rnd#289 redeem RND-B0239 r=12 e=105 成功
+  PASS  rnd#289 RND-B0239 累计费 24 == API {'numerator': 24, 'denominator': 1}
+  PASS  rnd#289 RND-B0239 费前损益 -60
+  PASS  rnd#289 RND-B0239 扣费损益 -84
+  PASS  rnd#289 RND-B0239 余量 6
+  PASS  rnd#289 RND-B0239 扫描期数 7
+  PASS  rnd#290 transfer RND-TR0290 RND-B0136→RND-TB0290 6@105 成功
+  PASS  rnd#290 转让卖方归费 48 == API {'numerator': 48, 'denominator': 1}
+  PASS  rnd#290 转让卖方费前损益 90
+  PASS  rnd#290 转让卖方扣费损益 42
+  PASS  rnd#290 转让后卖方余量 1
+  PASS  rnd#290 买方成本=105、接续水位=130
+  PASS  rnd#290 转让份额守恒（总份额/水位聚合前后相等）
+  PASS  rnd#291 redeem RND-B0202 r=3 e=100 成功
+  PASS  rnd#291 RND-B0202 累计费 12 == API {'numerator': 12, 'denominator': 1}
+  PASS  rnd#291 RND-B0202 费前损益 -30
+  PASS  rnd#291 RND-B0202 扣费损益 -42
+  PASS  rnd#291 RND-B0202 余量 4
+  PASS  rnd#291 RND-B0202 扫描期数 17
+  PASS  rnd#292 redeem RND-B0255 r=7 > rem=1 → 409 整笔退回
+  PASS  rnd#292 超量退回后 RND-B0255 余量不变 1
+  PASS  rnd#293 settle RND-P0293 nav=100
+  PASS  rnd#293 RND-P0293 本期总费与朴素参考模型一致 ref=0 api=0
+  PASS  rnd#293 回执总费 == 水位明细之和
+  PASS  rnd#293 同期同值重放 RND-P0114 取原回执
+  PASS  rnd#293 同期改报 RND-P0114 nav=125 → 409
+  PASS  rnd#293 转让同号同内容重送 RND-TR0186 取原回执
+  PASS  rnd#293 转让同号改报 RND-TR0186 → 409 transfer_value_conflict
+  PASS  rnd#294 subscribe RND-B0294
+  PASS  rnd#295 settle RND-P0295 nav=105
+  PASS  rnd#295 RND-P0295 本期总费与朴素参考模型一致 ref=15 api=15
+  PASS  rnd#295 回执总费 == 水位明细之和
+  PASS  rnd#296 redeem RND-B0051 r=18 > rem=14 → 409 整笔退回
+  PASS  rnd#296 超量退回后 RND-B0051 余量不变 14
+  PASS  rnd#297 transfer RND-B0046 r=22 > rem=16 → 409 整笔退回
+  PASS  rnd#297 超量转让详情余量 16
+  PASS  rnd#297 超量转让退回后 RND-B0046 余量不变 16
+  PASS  rnd#298 redeem RND-B0031 r=3 > rem=1 → 409 整笔退回
+  PASS  rnd#298 超量退回后 RND-B0031 余量不变 1
+  PASS  rnd#299 redeem RND-TB0186 r=6 e=100 成功
+  PASS  rnd#299 RND-TB0186 累计费 0 == API {'numerator': 0, 'denominator': 1}
+  PASS  rnd#299 RND-TB0186 费前损益 0
+  PASS  rnd#299 RND-TB0186 扣费损益 0
+  PASS  rnd#299 RND-TB0186 余量 2
+  PASS  rnd#299 RND-TB0186 扫描期数 23
+  PASS  rnd#300 redeem RND-TB0223 r=2 e=110 成功
+  PASS  rnd#300 RND-TB0223 累计费 0 == API {'numerator': 0, 'denominator': 1}
+  PASS  rnd#300 RND-TB0223 费前损益 0
+  PASS  rnd#300 RND-TB0223 扣费损益 0
+  PASS  rnd#300 RND-TB0223 余量 1
+  PASS  rnd#300 RND-TB0223 扫描期数 12
+  PASS  rnd#301 redeem RND-B0272 r=9 e=90 成功
+  PASS  rnd#301 RND-B0272 累计费 0 == API {'numerator': 0, 'denominator': 1}
+  PASS  rnd#301 RND-B0272 费前损益 -180
+  PASS  rnd#301 RND-B0272 扣费损益 -180
+  PASS  rnd#301 RND-B0272 余量 6
+  PASS  rnd#301 RND-B0272 扫描期数 5
+  PASS  rnd#302 settle RND-P0302 nav=100
+  PASS  rnd#302 RND-P0302 本期总费与朴素参考模型一致 ref=0 api=0
+  PASS  rnd#302 回执总费 == 水位明细之和
+  PASS  rnd#303 subscribe RND-B0303
+  PASS  rnd#304 redeem RND-B0146 r=12 > rem=10 → 409 整笔退回
+  PASS  rnd#304 超量退回后 RND-B0146 余量不变 10
+  PASS  rnd#305 settle RND-P0305 nav=90
+  PASS  rnd#305 RND-P0305 本期总费与朴素参考模型一致 ref=0 api=0
+  PASS  rnd#305 回执总费 == 水位明细之和
+  PASS  rnd#305 同期同值重放 RND-P0108 取原回执
+  PASS  rnd#305 同期改报 RND-P0108 nav=100 → 409
+  PASS  rnd#306 转让同号同内容重送 RND-TR0223 取原回执
+  PASS  rnd#306 转让同号改报 RND-TR0223 → 409 transfer_value_conflict
+  PASS  rnd#306 transfer RND-TR0306 RND-B0158→RND-TB0306 14@120 成功
+  PASS  rnd#306 转让卖方归费 0 == API {'numerator': 0, 'denominator': 1}
+  PASS  rnd#306 转让卖方费前损益 -140
+  PASS  rnd#306 转让卖方扣费损益 -140
+  PASS  rnd#306 转让后卖方余量 0
+  PASS  rnd#306 买方成本=120、接续水位=130
+  PASS  rnd#306 转让份额守恒（总份额/水位聚合前后相等）
+  PASS  rnd#307 settle RND-P0307 nav=100
+  PASS  rnd#307 RND-P0307 本期总费与朴素参考模型一致 ref=0 api=0
+  PASS  rnd#307 回执总费 == 水位明细之和
+  PASS  rnd#308 redeem RND-B0029 r=5 > rem=3 → 409 整笔退回
+  PASS  rnd#308 超量退回后 RND-B0029 余量不变 3
+  PASS  rnd#309 settle RND-P0309 nav=120
+  PASS  rnd#309 RND-P0309 本期总费与朴素参考模型一致 ref=269 api=269
+  PASS  rnd#309 回执总费 == 水位明细之和
+  PASS  rnd#310 subscribe RND-B0310
+  PASS  rnd#311 redeem RND-B0276 r=8 e=90 成功
+  PASS  rnd#311 RND-B0276 累计费 24 == API {'numerator': 24, 'denominator': 1}
+  PASS  rnd#311 RND-B0276 费前损益 -120
+  PASS  rnd#311 RND-B0276 扣费损益 -144
+  PASS  rnd#311 RND-B0276 余量 2
+  PASS  rnd#311 RND-B0276 扫描期数 9
+  PASS  rnd#312 redeem RND-B0192 r=6 e=95 成功
+  PASS  rnd#312 RND-B0192 累计费 48 == API {'numerator': 48, 'denominator': 1}
+  PASS  rnd#312 RND-B0192 费前损益 30
+  PASS  rnd#312 RND-B0192 扣费损益 -18
+  PASS  rnd#312 RND-B0192 余量 11
+  PASS  rnd#312 RND-B0192 扫描期数 26
+  PASS  rnd#313 subscribe RND-B0313
+  PASS  rnd#314 redeem RND-B0192 r=16 > rem=11 → 409 整笔退回
+  PASS  rnd#314 超量退回后 RND-B0192 余量不变 11
+  PASS  rnd#315 redeem RND-TB0016 r=4 > rem=0 → 409 整笔退回
+  PASS  rnd#315 超量退回后 RND-TB0016 余量不变 0
+  PASS  rnd#316 settle RND-P0316 nav=130
+  PASS  rnd#316 RND-P0316 本期总费与朴素参考模型一致 ref=604 api=604
+  PASS  rnd#316 回执总费 == 水位明细之和
+  PASS  rnd#317 同期同值重放 RND-P0208 取原回执
+  PASS  rnd#317 同期改报 RND-P0208 nav=115 → 409
+  PASS  rnd#317 redeem RND-B0258 r=10 > rem=6 → 409 整笔退回
+  PASS  rnd#317 超量退回后 RND-B0258 余量不变 6
+  PASS  rnd#318 subscribe RND-B0318
+  PASS  rnd#319 settle RND-P0319 nav=100
+  PASS  rnd#319 RND-P0319 本期总费与朴素参考模型一致 ref=0 api=0
+  PASS  rnd#319 回执总费 == 水位明细之和
+  PASS  rnd#319 转让同号同内容重送 RND-TR0306 取原回执
+  PASS  rnd#319 转让同号改报 RND-TR0306 → 409 transfer_value_conflict
   PASS  随机流 RND 累计费总额与参考模型一致
   PASS  随机流 RND 费前损益总额一致
   PASS  随机流 RND 扣费损益总额一致
   PASS  随机流 RND 结费总额与参考模型一致
-  PASS  随机流结束后全局费账勾稽差额为 0
+  PASS  随机流 RND 转让卖方归费总额与参考模型一致
+  PASS  随机流 RND 转让费前损益总额一致
+  PASS  随机流 RND 转让扣费损益总额一致
+  PASS  随机流 RND 在持份额应计费（含受让批）与参考模型一致
+  PASS  随机流 RND 三桶勾稽差额为 0（已计=已赎回+已转出+在持）
+  PASS  参考模型自身三桶恒等式成立
+  PASS  随机流结束后全局费账勾稽（三桶）差额为 0
+  PASS  随机流结束后基金总份额=水位汇总份额
 
 [4b] 回归：本期净值等于已存在水位账户时合并不重复计数
   PASS  COL-P1：10 份 @100 → 110，费 10×10/5 = 20
@@ -821,10 +1180,26 @@
   PASS  150 期后赎回 1 份成功
   PASS  回执扫描/触发期数均为 150（随已结期数线性）
   PASS  150 期单调抬升的累计费 = 150×(1/5) = 30 分/份
-  PASS  赎回回执耗时 17.9ms（线性扫描，远低于阈值）
-        redemption HTTP+scan elapsed = 17.9 ms
+  PASS  赎回回执耗时 16.3ms（线性扫描，远低于阈值）
+        redemption HTTP+scan elapsed = 16.3 ms
   PASS  150 期后重放 PERF-P001 仍返回首次原回执
 
+[6] 旧 SQLite 账本在线迁移与续用（含在旧账上做转让）
+  PASS  旧账 batches 已补齐转让相关列
+  PASS  旧账 events.kind CHECK 已扩展允许 transfer（表重建）
+  PASS  旧批次新列回填：cost_nav=100、hwm_start=100、source=subscription
+  PASS  迁移后旧账原动线三桶（赎回+在持）勾稽为 0
+  PASS  旧账迁移后费桶数值不变：200 = 已赎回 80 + 在持 60×2 = 120
+  PASS  旧账上首笔转让首次执行
+  PASS  旧账转让：卖方归费 20×2=40、净损益 20×5-40=60、买方接续 110/成本 105、守恒
+  PASS  旧账转让后三桶勾稽仍为 0
+  PASS  旧账转让后：200 = 赎回 80 + 转出 40 + 在持(卖方余40×2) 80
+  PASS  旧账转让后总份额 60（卖方 40 + 受让 20）= 水位汇总 60
+  PASS  迁移后事件 seq 从旧账最大值 3 续接到 4
+  PASS  转让单已持久化到新 transfers 表
+  PASS  旧事件 kind 原样保留且新事件使用 transfer
+        旧账迁移续用检查全部通过
+
 ========================================================================
-检查项 808 个，失败 0 个
+检查项 1177 个，失败 0 个
 SELFTEST OK：全部断言通过
